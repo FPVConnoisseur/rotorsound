@@ -11,13 +11,13 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<link rel="stylesheet" href="./style.css">
-<script src="./engine.js?v=0.3.0" defer></script><script src="./app.js?v=0.3.0" defer></script>
+<link rel="stylesheet" href="./style.css?v=0.4.0">
+<script src="./engine.js?v=0.4.0" defer></script><script src="./app.js?v=0.4.0" defer></script>
 </head>
 <body>
 <header class="topbar">
  <div class="brand"><div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span><i></i></div><div><h1>Rotor<span>Sound</span></h1><div class="tag">FPV FLIGHT AUDIO</div></div></div>
- <div class="version">v0.3 <span class="dot"></span><span id="onlineState">Local</span></div>
+ <div class="version">v0.4 <span class="dot"></span><span id="onlineState">Local</span></div>
 </header>
 <main class="shell">
  <section class="intro"><div><h2>Bring your flight to life.</h2><p>Create motor and propeller audio from radio stick logs.</p></div><button class="plain" id="helpBtn" aria-expanded="false">How to use <span aria-hidden="true">↗</span></button></section>
@@ -53,6 +53,23 @@
    <div id="playerWrap" class="player" hidden><div class="row"><div><strong>Audio ready</strong><p id="audioInfo" class="hint"></p></div><span class="ready">● Ready</span></div><audio id="audio" controls preload="metadata"></audio><div class="output-actions"><a id="download" class="button primary" download>↓ Save WAV</a><button id="share" class="button secondary" hidden>Share to Files / editor</button></div></div>
    <div id="renderError" class="message error" role="alert" hidden></div>
   </section>
+  <section class="panel feedback" id="feedbackPanel" aria-labelledby="feedbackTitle" hidden>
+   <div class="section-head"><h3 id="feedbackTitle">Prop wash feedback</h3><span class="subtle">Optional</span></div>
+   <p class="hint">Review your video, then mark approximate times where wash is visible. Times refer to the video/audio timeline at the camera offset above, not the raw log.</p>
+   <div class="feedback-fields">
+    <label>Confirmed prop wash<input type="text" id="confirmedWash" placeholder="30, 54.2" autocomplete="off" spellcheck="false"></label>
+    <label>Incorrect predictions (optional)<input type="text" id="rejectedWash" placeholder="49, 1:12.5" autocomplete="off" spellcheck="false"></label>
+    <p class="hint">Separate times with commas. Seconds or minutes:seconds; decimals are supported.</p>
+    <label>Apply feedback to audio<select id="feedbackAssist"><option value="snap">Assist · align to nearby flight cues</option><option value="exact">Exact · confirmed time is flutter peak</option><option value="off">Annotations only · no audio changes</option></select></label>
+    <label class="check-row"><input type="checkbox" id="reviewedWash"> Trainer review complete · unlisted predictions count as negatives</label>
+   </div>
+   <details id="predictionDetails"><summary>Automatic predictions <span id="predictionCount">—</span></summary><p class="hint">Unmodified model events, shown in video time. Tap Reject to add an incorrect prediction.</p><div id="predictionList" class="prediction-list"></div></details>
+   <p id="feedbackSummary" class="hint feedback-summary" aria-live="polite"></p>
+   <div id="feedbackError" class="message error" role="alert" hidden></div>
+   <button class="button secondary feedback-export" id="exportTraining" disabled>↓ Export training data</button>
+   <p class="hint">Review the video, not the generated audio. If the whole output was reviewed, unlisted predictions become training negatives (not audio edits). Exports normalized stick data and labels as JSON; nothing is uploaded. Export before importing another flight.</p>
+   <p id="trainingMsg" class="hint" role="status" hidden></p>
+  </section>
  </div>
  <aside class="controls">
   <section class="panel profiles" aria-labelledby="profilesTitle">
@@ -66,10 +83,10 @@
    <label for="chem">Battery chemistry</label><div id="chem" class="segments" role="group" aria-label="Battery chemistry"></div>
    <div id="specSliders" class="sliders"></div>
    <label>Propeller blades</label><div id="blades" class="segments" role="group" aria-label="Propeller blade count"></div>
-   <div class="rpm"><div><span>Estimated loaded max</span><strong id="rpmValue">38,700 <small>RPM</small></strong></div><div><span>Blade-pass frequency</span><strong id="bpf">1,935 <small>Hz</small></strong></div></div>
+   <div class="rpm"><div><span>Estimated loaded max</span><strong id="rpmValue">32,250 <small>RPM</small></strong></div><div><span>Blade-pass frequency</span><strong id="bpf">1,613 <small>Hz</small></strong></div></div>
    <p class="hint">Estimated, not measured. Adjust RPM trim to match the sound of your drone.</p>
   </section>
-  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.3 engine</span></div><div id="soundSliders" class="sliders"></div><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><p class="hint">Prop wash is an approximation triggered by a strong throttle recovery after below-reference flight. The reference is inferred from the log. No actual RPM, gyro data or vertical velocity is measured.</p></details></section>
+  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.4 engine</span></div><div id="soundSliders" class="sliders"></div><label class="detector-label">Automatic prop wash detector<select id="washDetector"><option value="recovery">Recovery · stable (v0.3)</option><option value="continuous">Continuous · experimental (v0.4)</option></select></label><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><p class="hint">Recovery mode uses throttle catches. Experimental continuous mode also estimates sustained powered descent without requiring a throttle increase. Both are untrained approximations, not measured airflow, attitude or velocity.</p></details></section>
  </aside>
  </div>
  <footer><span><span class="dot"></span> Processing happens on your device</span><span id="offlineStatus">Offline support available on HTTPS</span></footer>

@@ -145,3 +145,17 @@ dialog p{font-size:13px}
 }
 @media(max-width:355px){.shell{padding-left:8px;padding-right:8px}.panel{padding:12px}.offsetbox input{width:60px}.step{min-width:28px}.intro h2{font-size:20px}.drop{gap:8px}.version{font-size:10px}}
 @media(prefers-reduced-motion:reduce){*{scroll-behavior:auto!important;transition:none!important}}
+
+/* Optional feedback is placed immediately after the audio studio. */
+.feedback-fields{display:grid;gap:12px;margin-top:14px}
+.check-row{display:flex;gap:10px;align-items:center;min-height:44px;font-weight:500}
+.check-row input{width:20px;height:20px;margin:0;accent-color:var(--accent);flex-shrink:0}
+.detector-label{margin:12px 0 8px}
+.feedback-summary{margin-top:12px}
+.feedback-export{width:100%;margin:12px 0 8px}
+.prediction-list{display:grid;gap:6px;margin-top:9px;max-height:270px;overflow-y:auto}
+.prediction-row{display:flex;align-items:center;justify-content:space-between;gap:8px;background:#141b16;border:1px solid #334034;border-radius:8px;padding:8px 10px;font-size:12px;font-variant-numeric:tabular-nums}
+.prediction-row strong{color:#ffb547}
+.prediction-row .small-btn{flex-shrink:0}
+#trainingMsg{margin-top:7px}
+@media(max-width:760px){.feedback{order:5}}

@@ -4,11 +4,11 @@
   const FS = 48000, MAX_SECONDS = 1200, TAU = 2 * Math.PI;
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
   const num=(v, fallback, lo, hi)=>Number.isFinite(Number(v))&&v!==''&&v!==null?clamp(Number(v),lo,hi):fallback;
-  const DEFAULT = Object.freeze({name:'Seeker 3 · trial',cells:4,chem:'lipo',kv:4800,diam:3,pitch:3,blades:3,idle:4200,rpmScale:100,motor:50,air:65,wash:65,response:35,mix:100,offset:1040,stereo:true});
+  const DEFAULT = Object.freeze({name:'Seeker 3 · trial',cells:4,chem:'lipo',kv:4000,diam:3,pitch:3,blades:3,idle:4200,rpmScale:100,motor:50,air:65,wash:65,response:35,mix:100,offset:1040,stereo:true});
   const DEFAULT_MAP = Object.freeze({roll:'CH1(us)',pitch:'CH2(us)',throttle:'CH3(us)',yaw:'CH4(us)',arm:'CH5(us)',armHigh:true,low:988,mid:1500,high:2012});
   function profile(p={}) {
     return {name:String(p.name||DEFAULT.name).slice(0,80),cells:Math.round(num(p.cells,4,1,8)),chem:['lipo','lihv','liion'].includes(p.chem)?p.chem:'lipo',
-      kv:Math.round(num(p.kv,4800,300,35000)),diam:num(p.diam,3,1,10),pitch:num(p.pitch,3,.5,8),blades:Math.round(num(p.blades,3,2,6)),idle:Math.round(num(p.idle,4200,500,18000)),
+      kv:Math.round(num(p.kv,DEFAULT.kv,300,35000)),diam:num(p.diam,3,1,10),pitch:num(p.pitch,3,.5,8),blades:Math.round(num(p.blades,3,2,6)),idle:Math.round(num(p.idle,4200,500,18000)),
       rpmScale:num(p.rpmScale,100,40,160),motor:num(p.motor,50,0,100),air:num(p.air,65,0,100),wash:num(p.wash,DEFAULT.wash,0,100),response:num(p.response,35,5,180),
       mix:num(p.mix,100,0,200),offset:Math.round(num(p.offset,1040,-5000,5000)),stereo:p.stereo!==false};
   }
@@ -110,14 +110,14 @@
   function analysisTrace(data) {
     const rate=50,n=Math.max(1,Math.ceil(data.duration*rate)),time=data.times;
     if(n>180001)throw new Error('Flight analysis supports logs up to one hour.');
-    const throttle=new Float32Array(n), motion=new Float32Array(n), armed=new Uint8Array(n);
+    const throttle=new Float32Array(n), motion=new Float32Array(n), tiltCommand=new Float32Array(n), armed=new Uint8Array(n);
     let j=0;
     for(let i=0;i<n;i++){
       const t=i/rate;
       while(j<time.length-2&&time[j+1]<=t)j++;
       if(t>=time[time.length-1]){
         const k=time.length-1;armed[i]=data.arm[k]>0?1:0;throttle[i]=data.throttle[k];
-        motion[i]=Math.max(Math.abs(data.roll[k]),Math.abs(data.pitch[k]),Math.abs(data.yaw[k]));continue;
+        tiltCommand[i]=Math.max(Math.abs(data.roll[k]),Math.abs(data.pitch[k]));motion[i]=Math.max(tiltCommand[i],Math.abs(data.yaw[k]));continue;
       }
       const gap=time[j+1]-time[j];
       if(gap>1&&t-time[j]>.15)continue;
@@ -126,9 +126,9 @@
       const a=data.arm[j]>0?1:0,b=data.arm[j+1]>0?1:0;
       const u=arr=>a===b?arr[j]+(arr[j+1]-arr[j])*f:arr[j];
       armed[i]=a;throttle[i]=u(data.throttle);
-      motion[i]=Math.max(Math.abs(u(data.roll)),Math.abs(u(data.pitch)),Math.abs(u(data.yaw)));
+      tiltCommand[i]=Math.max(Math.abs(u(data.roll)),Math.abs(u(data.pitch)));motion[i]=Math.max(tiltCommand[i],Math.abs(u(data.yaw)));
     }
-    return {rate,n,throttle,motion,armed};
+    return {rate,n,throttle,motion,tiltCommand,armed};
   }
   function quantile(arr,q) {
     if(!arr.length)return 0;
@@ -175,8 +175,7 @@
   // recovery command that exceeds the inferred reference by 22%, after
   // accumulating descent potential below that reference. This includes shallow
   // descents and rejects many low-throttle aerobatic returns to cruise.
-  function analyzeFlight(data) {
-    const trace=analysisTrace(data), est=inferReference(trace);
+  function analyzeRecovery(trace,est) {
     const {rate,n,throttle,armed,motion}=trace, h=est.reference, dt=1/rate;
     const wash=new Float32Array(n);let descent=0,airEvidence=0,airborne=false,lowTime=0,lastLow=-Infinity,quietIdle=0,catchActive=false,catchAge=0,level=0;
     for(let i=0;i<n;i++){
@@ -201,8 +200,11 @@
       level+=(target-level)*(1-Math.exp(-dt/(target>level?.055:.24)));
       wash[i]=clamp(level,0,1);
     }
+    return {...est,rate,wash,events:findWashEvents(wash,rate),detector:'recovery-v0.3'};
+  }
+  function findWashEvents(wash,rate) {
     const events=[];let current=null;
-    for(let i=0;i<n;i++){
+    for(let i=0;i<wash.length;i++){
       const strength=wash[i];
       if(strength>=.055){
         if(!current)current={start:i/rate,end:i/rate,peak:i/rate,strength};
@@ -211,7 +213,152 @@
       }else if(current){if(current.strength>=.09)events.push(current);current=null;}
     }
     if(current&&current.strength>=.09)events.push(current);
-    return {...est,rate,wash,events};
+    return events;
+  }
+  // Physics-informed heuristic, NOT trained or calibrated as a probability or a
+  // reconstruction of actual velocity. A powered rotor can encounter its wake
+  // without a throttle increase. Accumulate a leaky thrust-deficit history and
+  // a separate uncertainty penalty for recent roll/pitch commands (not attitude).
+  // Keep the recovery path, but add a bounded, weaker sustained-descent path.
+  function analyzeFlight(data,options={}) {
+    const trace=analysisTrace(data),est=inferReference(trace);
+    const legacy=analyzeRecovery(trace,est);
+    if(options.mode!=='continuous')return legacy;
+    const {n,rate,throttle,tiltCommand,motion,armed}=trace,h=est.reference,dt=1/rate;
+    const wash=new Float32Array(n),continuous=new Float32Array(n);
+    let descent=0,tilt=0,airEvidence=0,airborne=false,quietIdle=0,level=0,poweredTime=0;
+    for(let i=0;i<n;i++){
+      if(!armed[i]){descent=tilt=airEvidence=quietIdle=level=poweredTime=0;airborne=false;continue;}
+      const th=throttle[i],relative=th/h;
+      if(relative>.7)airEvidence+=dt;else if(!airborne)airEvidence=Math.max(0,airEvidence-dt);
+      if(airEvidence>=.55)airborne=true;
+      quietIdle=th<.035&&motion[i]<.10?quietIdle+dt:0;
+      if(quietIdle>=10){descent=tilt=airEvidence=level=poweredTime=0;airborne=false;}
+      if(!airborne)continue;
+      tilt+=(tiltCommand[i]-tilt)*(1-Math.exp(-dt/(tiltCommand[i]>tilt?.13:.65)));
+      // Squared command is only a crude relative thrust proxy. Saturate and leak
+      // to avoid integrating unknown acceleration into an unbounded velocity.
+      const deficit=clamp(1-relative*relative,0,1);
+      descent+=(deficit-descent)*(1-Math.exp(-dt/(deficit>descent?1.05:.48)));
+      const powered=clamp((relative-.30)/.38,0,1);
+      const belowReference=clamp((1.02-relative)/.17,0,1);
+      poweredTime=powered>.25&&belowReference>.20?poweredTime+dt:Math.max(0,poweredTime-3*dt);
+      const persistence=clamp((poweredTime-.45)/.70,0,1);
+      const calm=1-clamp((tilt-.09)/.30,0,1);
+      const target=.40*clamp((descent-.22)/.58,0,1)*powered*belowReference*persistence*calm;
+      level+=(target-level)*(1-Math.exp(-dt/(target>level?.11:.22)));
+      continuous[i]=clamp(level,0,1);
+      // Recovery remains a strong cue; the additional route is not gated on a spike.
+      wash[i]=Math.max(continuous[i],legacy.wash[i]);
+    }
+    return {...est,rate,wash,events:findWashEvents(wash,rate),detector:'continuous-v0.4-experimental'};
+  }
+  // User marks video-relative times. Accept seconds or m:ss(.sss) and reject
+  // ambiguous or out-of-range values rather than silently clipping them.
+  function parseMarkers(text) {
+    if(!String(text||'').trim())return [];
+    const parts=String(text).split(',');
+    if(parts.length>200)throw new Error('Enter at most 200 timestamps per field.');
+    const values=parts.map(part=>{
+      const s=part.trim();
+      if(/^\d+(?:\.\d+)?$/.test(s))return Number(s);
+      const m=s.match(/^(\d+):(\d{1,2}(?:\.\d+)?)$/);
+      if(m&&Number(m[2])<60)return Number(m[1])*60+Number(m[2]);
+      throw new Error('Invalid timestamp: '+(s||'(blank)')+'. Use seconds or m:ss, separated by commas.');
+    });
+    if(values.some(x=>!Number.isFinite(x)||x<0||x>3600))throw new Error('Timestamp is outside the supported range.');
+    return [...new Set(values)].sort((a,b)=>a-b);
+  }
+  function feedbackPlan(data,automatic,options={}) {
+    const offset=Number(options.offsetMs||0)/1000,confirmed=options.confirmed||[],rejected=options.rejected||[];
+    const rate=automatic.rate,trace=analysisTrace(data),n=automatic.wash.length;
+    const validate=arr=>arr.map(video=>{
+      const t=video+offset,i=Math.round(t*rate);
+      if(!Number.isFinite(video)||video<0||t<0||t>=data.duration||i>=n||!trace.armed[i])
+        throw new Error('Timestamp '+video+'s is outside armed logged footage at this camera offset.');
+      return {video,t,i};
+    });
+    const plus=validate(confirmed),minus=validate(rejected);
+    for(const a of plus)if(minus.some(b=>Math.abs(a.t-b.t)<.45))throw new Error('A confirmed and incorrect timestamp are too close together.');
+    const mode=options.assist==='exact'?'exact':options.assist==='off'?'off':'snap';
+    if(mode==='off')return {...automatic,applied:[],assist:mode};
+    const wash=Float32Array.from(automatic.wash),applied=[];
+    const nearest=(t,limit=.85)=>automatic.events.filter(e=>t>=e.start-.15&&t<=e.end+.15||Math.abs(e.peak-t)<=limit)
+      .sort((a,b)=>Math.abs(a.peak-t)-Math.abs(b.peak-t))[0];
+    // Matching negatives remove the original whole event; unmatched negatives
+    // suppress a short local window. Keep smooth margins on the audio envelope.
+    const rejectedEvents=new Set();
+    for(const a of minus){
+      const e=nearest(a.t);if(e)rejectedEvents.add(e);
+      applied.push({kind:'rejected',video:a.video,logTime:a.t,matched:!!e});
+      const start=e?e.start-.16:a.t-.6,end=e?e.end+.25:a.t+.6;
+      for(let i=Math.max(0,Math.floor((start-.18)*rate));i<Math.min(n,Math.ceil((end+.18)*rate));i++){
+        const t=i/rate,f=clamp(Math.max(start-t,t-end)/.18,0,1);wash[i]*=f;
+      }
+    }
+    if(mode==='exact')for(const a of plus){
+      const e=nearest(a.t);
+      if(e)for(let i=Math.max(0,Math.floor((e.start-.12)*rate));i<Math.min(n,Math.ceil((e.end+.25)*rate));i++)wash[i]=0;
+    }
+    for(const a of plus){
+      const e=nearest(a.t);
+      if(e&&rejectedEvents.has(e))throw new Error('Confirmed and incorrect timestamps match the same predicted event.');
+      if(e&&mode==='snap'){applied.push({kind:'confirmed',video:a.video,logTime:e.peak,matched:true});continue;}
+      let ix=a.i;
+      // If no existing event is close, prefer a nearby powered recovery cue,
+      // but use the marker itself when no distinct cue exists. Steady wash is valid.
+      if(mode==='snap'){
+        let best=0;
+        for(let i=Math.max(0,a.i-Math.round(.65*rate));i<=Math.min(n-1,a.i+Math.round(.65*rate));i++){
+          if(!trace.armed[i])continue;
+          const rise=Math.max(0,trace.throttle[i]-trace.throttle[Math.max(0,i-Math.round(.18*rate))]);
+          const score=rise*(1-Math.abs(i-a.i)/(.80*rate));
+          if(score>best&&rise>.055){best=score;ix=i;}
+        }
+      }
+      // Exact mode replaces the matched automatic event rather than layering a
+      // second onset. The marker is the peak, not the beginning of the fade.
+      const strength=clamp(e?e.strength:.18+automatic.wash[ix]*.40,.16,.75);
+      for(let i=Math.max(0,ix-Math.round(.27*rate));i<Math.min(n,ix+Math.round(1.12*rate));i++){
+        if(!trace.armed[i])continue;
+        const delta=(i-ix)/rate,envelope=delta<0?Math.exp(delta/.065):Math.exp(-delta/.28);
+        wash[i]=Math.max(wash[i],strength*envelope);
+      }
+      applied.push({kind:'confirmed',video:a.video,logTime:ix/rate,matched:!!e});
+    }
+    return {...automatic,wash,events:findWashEvents(wash,rate),applied,assist:mode};
+  }
+  function reviewedPredictions(automatic,options={},range=[0,Infinity]) {
+    if(!options.reviewed)return {inferredRejected:[],uncertain:[]};
+    const offset=Number(options.offsetMs||0)/1000,confirmed=options.confirmed||[],inferredRejected=[],uncertain=[];
+    for(const e of automatic.events){
+      const start=e.start-offset,end=e.end-offset,peak=e.peak-offset;
+      if(peak<range[0]||peak>range[1])continue;
+      // Approximate labels: don't treat the rest of a matching event as a
+      // false positive just because a pilot marked its visible peak or tail.
+      // Also exclude predictions very near a marker from automatic negatives.
+      const nearby=confirmed.some(t=>t>=start-.65&&t<=end+.65||Math.abs(t-peak)<=1);
+      const event={start:Math.max(range[0],start),end:Math.min(range[1],end),peak,strength:e.strength};
+      (nearby?uncertain:inferredRejected).push(event);
+    }
+    return {inferredRejected,uncertain};
+  }
+  function trainingRecord(data,settings,mapping,automatic,feedback,options={}) {
+    const plan=renderPlan(data,settings,options.duration||0),start=plan.start;
+    const displayStart=Math.min(plan.seconds,Math.max(0,-start)),displayEnd=Math.min(plan.seconds,data.duration-start);
+    // Deliberately export only normalized relative stick data, not the original
+    // CSV's calendar time, GPS, radio serial or unrelated telemetry.
+    const range=[displayStart,Math.max(displayStart,displayEnd)];
+    const review=reviewedPredictions(automatic,{...options,offsetMs:Math.round(start*1000)},range);
+    return {format:'RotorSound-training',version:1,engineVersion:'0.4.0',
+      source:options.demo?'synthetic-demo':'user-flight',profile:profile(settings),mapping:{...mapping},
+      log:{duration:data.duration,sampleRate:data.rate,columns:['logSeconds','throttle','roll','pitch','yaw','armed'],
+        samples:Array.from(data.times,(t,i)=>[t,data.throttle[i],data.roll[i],data.pitch[i],data.yaw[i],data.arm[i]>0?1:0])},
+      annotations:{timebase:'video-seconds',offsetMs:Math.round(start*1000),reviewed:!!options.reviewed,
+        reviewRangeVideo:range,confirmed:[...(options.confirmed||[])],rejected:[...(options.rejected||[])],inferredRejected:review.inferredRejected,uncertainPredictions:review.uncertain},
+      automatic:{detector:automatic.detector,reference:automatic.reference,source:automatic.source,confidence:automatic.confidence,events:automatic.events},
+      rendering:{assist:feedback.assist,applied:feedback.applied,events:feedback.events}
+    };
   }
   function renderPlan(data,p,requestedDuration=0) {
     p=profile(p);const start=p.offset/1000;
@@ -229,7 +376,7 @@
     v.setUint32(24,FS,true);v.setUint32(28,FS*channels*2,true);v.setUint16(32,channels*2,true);v.setUint16(34,16,true);s(36,'data');v.setUint32(40,bytes,true);return b;
   }
   // Synthesize directly to bounded PCM chunks (no giant floating-point audio buffer).
-  function synthesize(data,settings,duration=0,onProgress=()=>{}) {
+  function synthesize(data,settings,duration=0,onProgress=()=>{},options={}) {
     const p=profile(settings),plan=renderPlan(data,p,duration);
     if(!data.armed)throw new Error('No armed samples in the selected mapping.');
     const {start,frames,channels}=plan, maxRPM=rpmEstimate(p), random=rng32();
@@ -240,7 +387,8 @@
     const airFactor=p.air/65,motorFactor=p.motor/50,mix=p.mix/100;
     const hpA=1-Math.exp(-TAU*450/FS),lpA=1-Math.exp(-TAU*8500/FS);
     const chunkFrames=FS*2, chunks=[];let peak=0,ptr=0,env=0;
-    const analysis=p.wash>0?analyzeFlight(data):null;
+    const automatic=p.wash>0?analyzeFlight(data,options):null;
+    const analysis=automatic?feedbackPlan(data,automatic,{...options,offsetMs:p.offset}):null;
     const washTrace=analysis?.wash, washRate=analysis?.rate||50;
     const t=data.times,n=t.length;
     while(ptr<n-2&&t[ptr+1]<start)ptr++;
@@ -320,6 +468,6 @@
       s+='2026-01-01,'+stamp+','+[Math.round(1500+r*512),Math.round(1500+q*512),Math.round(988+th*1024),Math.round(1500+y*512),2012].join(',')+'\n';
     }return s;
   }
-  const api={FS,MAX_SECONDS,DEFAULT,DEFAULT_MAP,profile,rpmEstimate,parseCSV,autoMap,prepare,analyzeFlight,renderPlan,synthesize,wavHeader,demoCSV};
+  const api={FS,MAX_SECONDS,DEFAULT,DEFAULT_MAP,profile,rpmEstimate,parseCSV,autoMap,prepare,analyzeFlight,parseMarkers,feedbackPlan,reviewedPredictions,trainingRecord,renderPlan,synthesize,wavHeader,demoCSV};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.RotorSound=api;
 })(typeof self!=='undefined'?self:globalThis);
