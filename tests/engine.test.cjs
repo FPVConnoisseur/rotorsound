@@ -31,13 +31,15 @@ const scenarios={
  disarmBetween:{segments:[[6,.35],[2,.05],[1,0,0,0],[1,0],[1,0,.55],[6,.55]],reference:.35,events:0},
  shortDip:{segments:[[7,.35],[.1,.1],[.2,.55],[6,.35]],reference:.35,events:0},
  lowHover:{segments:[[6,.22],[2,.06],[.2,.06,.5],[6,.22]],reference:.22,events:1,earliest:8},
+ gentleDescent:{segments:[[7,.35],[2.5,.26],[.5,.26,.35],[.3,.35,.54],[2,.54],[5,.35]],reference:.35,events:1,earliest:9,minStrength:.09},
+ aerobaticReturn:{segments:[[7,.35],[.25,.75],[1,.10,.10,1,.85],[.25,.10,.40],[.3,.40,.35],[5,.35]],reference:.35,events:0},
  groundIdle:{segments:[[7,.35],[12,0],[.4,0,.55],[5,.35]],reference:.35,events:0}
 };
 for(const [name,s] of Object.entries(scenarios)){
  const a=R.analyzeFlight(flight(s.segments));
  assert.ok(Math.abs(a.reference-s.reference)<.03,name+' inferred reference');
  assert.equal(a.events.length,s.events,name+' event count');
- if(s.earliest!==undefined){assert.ok(a.events[0].start>=s.earliest,name+' begins on recovery');assert.ok(a.events[0].strength>.15);}
+ if(s.earliest!==undefined){assert.ok(a.events[0].start>=s.earliest,name+' begins on recovery');assert.ok(a.events[0].strength>(s.minStrength??.15));}
  console.log('Wash:',name,Math.round(a.reference*100)+'% reference',a.events.length+' recoveries');
 }
 const gapFlight=flight([[7,.35],[2,.05],[1,.6],[5,.35]]);
@@ -55,8 +57,9 @@ if(file){
  const analysis=R.analyzeFlight(actualData);
  assert.equal(analysis.events.length,2);
  assert.ok(Math.abs(analysis.reference-.3534)<.02);
- assert.ok(Math.abs(analysis.events[0].peak-1.04-28.75)<.15);
- assert.ok(Math.abs(analysis.events[1].peak-1.04-49.19)<.15);
+ assert.ok(Math.abs(analysis.events[0].peak-1.04-28.78)<.15);
+ assert.ok(Math.abs(analysis.events[1].peak-1.04-53.98)<.15);
+ assert.ok(analysis.wash[Math.round((49.18+1.04)*analysis.rate)]<.03,'no wash at aerobatic return');
  assert.ok(analysis.wash[Math.round((25.43+1.04)*analysis.rate)]<.03,'no wash at throttle chop');
  console.log('Seeker automatic reference:',Math.round(analysis.reference*100)+'%; predicted video peaks:',analysis.events.map(x=>(x.peak-1.04).toFixed(2)).join(', '));
  const start=Date.now();const full=R.synthesize(actualData,{...base,wash:65},77.12705);console.log('Real Seeker flight:',actual.rate.toFixed(2)+' Hz',full.seconds.toFixed(3)+' sec',full.channels+' channels',full.peak.toFixed(3)+' peak','rendered in',Date.now()-start,'ms');
