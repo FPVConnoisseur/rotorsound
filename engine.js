@@ -1,0 +1,323 @@
+/* RotorSound DSP & EdgeTX CSV parsing. No external libraries. */
+(function (root) {
+  'use strict';
+  const FS = 48000, MAX_SECONDS = 1200, TAU = 2 * Math.PI;
+  const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
+  const num=(v, fallback, lo, hi)=>Number.isFinite(Number(v))&&v!==''&&v!==null?clamp(Number(v),lo,hi):fallback;
+  const DEFAULT = Object.freeze({name:'Seeker 3 · trial',cells:4,chem:'lipo',kv:4800,diam:3,pitch:3,blades:3,idle:4200,rpmScale:100,motor:50,air:65,wash:65,response:35,mix:100,offset:1040,stereo:true});
+  const DEFAULT_MAP = Object.freeze({roll:'CH1(us)',pitch:'CH2(us)',throttle:'CH3(us)',yaw:'CH4(us)',arm:'CH5(us)',armHigh:true,low:988,mid:1500,high:2012});
+  function profile(p={}) {
+    return {name:String(p.name||DEFAULT.name).slice(0,80),cells:Math.round(num(p.cells,4,1,8)),chem:['lipo','lihv','liion'].includes(p.chem)?p.chem:'lipo',
+      kv:Math.round(num(p.kv,4800,300,35000)),diam:num(p.diam,3,1,10),pitch:num(p.pitch,3,.5,8),blades:Math.round(num(p.blades,3,2,6)),idle:Math.round(num(p.idle,4200,500,18000)),
+      rpmScale:num(p.rpmScale,100,40,160),motor:num(p.motor,50,0,100),air:num(p.air,65,0,100),wash:num(p.wash,DEFAULT.wash,0,100),response:num(p.response,35,5,180),
+      mix:num(p.mix,100,0,200),offset:Math.round(num(p.offset,1040,-5000,5000)),stereo:p.stereo!==false};
+  }
+  function rpmEstimate(p) {
+    p=profile(p);
+    const volts=p.cells*({lipo:3.7,lihv:3.8,liion:3.6}[p.chem]);
+    // Calibrated to v0.1 (38,700 rpm at 4S/4800KV/3x3). Not a thrust or motor-load solver.
+    const load=Math.pow(3/p.diam,.24)*Math.pow(3/p.pitch,.08)*Math.pow(3/p.blades,.07);
+    return Math.max(p.idle+1000,clamp(38700*(volts/14.8)*(p.kv/4800)*load*p.rpmScale/100,1500,220000));
+  }
+  function csvRows(text, delimiter) {
+    let rows=[],row=[],field='',quoted=false;
+    for(let i=0;i<text.length;i++){
+      const c=text[i]; 
+      if(quoted){if(c==='"'&&text[i+1]==='"'){field+='"';i++;}else if(c==='"'){quoted=false;}else field+=c;}
+      else if(c==='"'&&field==='')quoted=true;
+      else if(c===delimiter){row.push(field.trim());field='';}
+      else if(c==='\r'||c==='\n'){if(c==='\r'&&text[i+1]==='\n')i++;row.push(field.trim());if(row.some(Boolean))rows.push(row);row=[];field='';}
+      else field+=c;
+    }
+    if(quoted)throw new Error('CSV has an unfinished quoted field.');
+    row.push(field.trim());if(row.some(Boolean))rows.push(row);
+    return rows;
+  }
+  function parseCSV(text) {
+    text=String(text).replace(/^\uFEFF/,'');
+    const first=text.split(/\r?\n/,1)[0];
+    const delimiter=first.includes(';')&&!first.includes(',')?';':',';
+    const rows=csvRows(text,delimiter); if(rows.length<3)throw new Error('The CSV needs a header and at least two data rows.');
+    const headers=rows.shift(), lower=headers.map(h=>h.toLowerCase().replace(/\s/g,''));
+    const find=(n)=>lower.indexOf(n), timeIndex=find('time'),dateIndex=find('date');
+    if(timeIndex<0)throw new Error('No Time column found. Import the EdgeTX CSV from your radio’s LOGS folder.');
+    const times=[],values=[], warnings=[];let start=null,last=-Infinity,lastDay=0,prevSec=null,skipped=0;
+    for(const row of rows){
+      const s=row[timeIndex]||'';
+      let seconds;
+      const match=s.match(/^(\d{1,2}):(\d{2}):(\d{2}(?:[.,]\d+)?)$/);
+      if(match){
+        const tod=Number(match[1])*3600+Number(match[2])*60+Number(match[3].replace(',','.'));
+        if(dateIndex>=0&&/^\d{4}-\d{2}-\d{2}$/.test(row[dateIndex]))seconds=Date.parse(row[dateIndex]+'T00:00:00Z')/1000+tod;
+        else{if(prevSec!==null&&tod<prevSec-43200)lastDay+=86400;seconds=lastDay+tod;prevSec=tod;}
+      }else if(s!==''&&Number.isFinite(Number(s)))seconds=Number(s);
+      else{skipped++;continue;}
+      if(!Number.isFinite(seconds)){skipped++;continue;}
+      if(start===null)start=seconds;
+      const t=Math.round((seconds-start)*1e6)/1e6;
+      if(t<=last){skipped++;continue;}
+      times.push(t);values.push(row);last=t;
+    }
+    if(times.length<2)throw new Error('Could not read sufficient increasing timestamps.');
+    const diffs=times.slice(1).map((v,i)=>v-times[i]).sort((a,b)=>a-b);
+    const step=diffs[Math.floor(diffs.length/2)];
+    if(step<=0||step>5)throw new Error('Timestamp interval is unsupported. Expected a sub-second EdgeTX log.');
+    const columns=headers.filter((h,i)=>i!==dateIndex&&i!==timeIndex&&values.some(r=>r[i]!==''&&r[i]!=null&&Number.isFinite(Number(r[i]))));
+    if(skipped)warnings.push(skipped+' invalid or duplicate timestamp row(s) skipped.');
+    if(diffs[diffs.length-1]>Math.max(.5,step*4))warnings.push('Log contains gaps; short gaps are interpolated and gaps over 1 second are held then silenced.');
+    if(step>.15)warnings.push('Log rate is below ~7 Hz; fast maneuvers may be less accurate.');
+    return {headers,columns,times,values,duration:times.at(-1)+step,step,rate:1/step,warnings};
+  }
+  function autoMap(log) {
+    const out={...DEFAULT_MAP}, find=n=>log.columns.find(h=>h.toLowerCase().replace(/\s/g,'')===n.toLowerCase());
+    for(const [key,preferred,raw] of [['roll','CH1(us)','Ail'],['pitch','CH2(us)','Ele'],['throttle','CH3(us)','Thr'],['yaw','CH4(us)','Rud'],['arm','CH5(us)','SA']]) {
+      out[key]=find(preferred)||find(raw)||'';
+    }
+    if(!find('CH5(us)')){out.arm='';}
+    return out;
+  }
+  function prepare(log,map=autoMap(log)){
+    const selectors=['roll','pitch','throttle','yaw','arm'];
+    const idx=Object.fromEntries(selectors.map(k=>[k,log.headers.indexOf(map[k])]));
+    for(const k of selectors.slice(0,4))if(idx[k]<0)throw new Error('Select the '+k+' column in Channel mapping.');
+    const low=Number(map.low),mid=Number(map.mid),high=Number(map.high);
+    if(!(Number.isFinite(low)&&Number.isFinite(mid)&&Number.isFinite(high)&&low<mid&&mid<high))throw new Error('Channel calibration must have minimum < center < maximum.');
+    // Raw EdgeTX sticks are signed ±1024 (physical labels can depend on mode). Output channels use user calibration.
+    function limits(k){return /^(ail|ele|thr|rud)$/i.test(map[k])?[-1024,0,1024]:[low,mid,high];}
+    const channels=Object.fromEntries(selectors.map(k=>[k,new Float32Array(log.times.length)]));
+    const prev={roll:0,pitch:0,throttle:0,yaw:0,arm:1};let missing=0,active=0;
+    for(let i=0;i<log.values.length;i++)for(const k of selectors){
+      const str=log.values[i][idx[k]],v=str===''||str==null?NaN:Number(str);
+      let n=prev[k];
+      if(k==='arm'){
+        if(idx.arm<0)n=1;
+        else if(Number.isFinite(v)){const pivot=/^(SA|SB|SC|SD|SE)$/i.test(map.arm)?0:mid;n=map.armHigh!==false?+(v>pivot):+(v<pivot);}
+        else missing++;
+        active+=n;
+      }else if(Number.isFinite(v)){
+        const [a,b,c]=limits(k);
+        n=k==='throttle'?clamp((v-a)/(c-a),0,1):clamp((v-b)/(v>=b?c-b:b-a),-1,1);
+      }else missing++;
+      channels[k][i]=prev[k]=n;
+    }
+    const warnings=[...log.warnings];if(missing)warnings.push(missing+' missing channel value(s) held at prior value.');
+    if(!active)warnings.push('No armed samples found. Check arm channel/direction or choose Always armed if the recording was triggered by arming.');
+    if(new Set(selectors.slice(0,4).map(k=>map[k])).size!==4)warnings.push('Multiple stick functions are using the same column.');
+    return {times:Float64Array.from(log.times),...channels,duration:log.duration,rate:log.rate,warnings,armed:active};
+  }
+  // Resample the radio commands at 50 Hz, preserving arm boundaries and gaps.
+  // This is an analysis grid, not extra measured data; EdgeTX may have logged at 10 Hz.
+  function analysisTrace(data) {
+    const rate=50,n=Math.max(1,Math.ceil(data.duration*rate)),time=data.times;
+    if(n>180001)throw new Error('Flight analysis supports logs up to one hour.');
+    const throttle=new Float32Array(n), motion=new Float32Array(n), armed=new Uint8Array(n);
+    let j=0;
+    for(let i=0;i<n;i++){
+      const t=i/rate;
+      while(j<time.length-2&&time[j+1]<=t)j++;
+      if(t>=time[time.length-1]){
+        const k=time.length-1;armed[i]=data.arm[k]>0?1:0;throttle[i]=data.throttle[k];
+        motion[i]=Math.max(Math.abs(data.roll[k]),Math.abs(data.pitch[k]),Math.abs(data.yaw[k]));continue;
+      }
+      const gap=time[j+1]-time[j];
+      if(gap>1&&t-time[j]>.15)continue;
+      const f=gap>1?0:clamp((t-time[j])/Math.max(.000001,gap),0,1);
+      // Do not interpolate commands across an arm transition.
+      const a=data.arm[j]>0?1:0,b=data.arm[j+1]>0?1:0;
+      const u=arr=>a===b?arr[j]+(arr[j+1]-arr[j])*f:arr[j];
+      armed[i]=a;throttle[i]=u(data.throttle);
+      motion[i]=Math.max(Math.abs(u(data.roll)),Math.abs(u(data.pitch)),Math.abs(u(data.yaw)));
+    }
+    return {rate,n,throttle,motion,armed};
+  }
+  function quantile(arr,q) {
+    if(!arr.length)return 0;
+    const a=Array.from(arr).sort((x,y)=>x-y),x=(a.length-1)*q,k=Math.floor(x);
+    return a[k]+(a[Math.min(k+1,a.length-1)]-a[k])*(x-k);
+  }
+  // Estimate a typical flight-throttle reference, not physical hover throttle.
+  // Find sustained, armed, nearly neutral-axis/steady-throttle intervals, then
+  // identify the dominant throttle cluster. Exclude idle and punches.
+  function inferReference(trace) {
+    const {rate,n,throttle,armed,motion}=trace;
+    const candidates=[],active=[];const radius=Math.round(.30*rate),stride=Math.max(1,Math.round(rate/10));
+    let airSeconds=0,steadySeconds=0;
+    for(let i=0;i<n;i+=stride){
+      const x=throttle[i];if(!armed[i]||x<.12||x>.80)continue;
+      active.push(x);airSeconds+=stride/rate;
+      if(i<radius||i+radius>=n||motion[i]>.18)continue;
+      let lo=x,hi=x,quiet=true;
+      for(let j=i-radius;j<=i+radius;j+=2){
+        if(!armed[j]||motion[j]>.19){quiet=false;break;}
+        lo=Math.min(lo,throttle[j]);hi=Math.max(hi,throttle[j]);
+      }
+      if(quiet&&hi-lo<=.055){candidates.push(x);steadySeconds+=stride/rate;}
+    }
+    if(steadySeconds>=1.6){
+      // Density mode: a narrow recurring cruise cluster beats occasional fast passes.
+      const bins=new Float32Array(41);for(const x of candidates){const b=Math.round(x/.025);for(let k=-2;k<=2;k++)if(b+k>=0&&b+k<bins.length)bins[b+k]+=[1,2,3,2,1][k+2];}
+      let best=0;for(let i=1;i<bins.length;i++)if(bins[i]>bins[best])best=i;
+      const center=best*.025,cluster=candidates.filter(x=>Math.abs(x-center)<=.085);
+      const fraction=cluster.length/candidates.length;
+      if(cluster.length>=12&&fraction>=.30){
+        const reference=clamp(quantile(cluster,.5),.18,.68);
+        return {reference,source:'steady',confidence:steadySeconds>=4&&fraction>=.55?'good':'limited',steadySeconds};
+      }
+    }
+    // When stable flight is scarce, blend the non-extreme throttle median with
+    // a conservative generic reference; avoid claiming an accurate hover value.
+    if(active.length>=12&&airSeconds>=1.5)
+      return {reference:clamp(.55*quantile(active,.5)+.45*.33,.20,.60),source:'fallback',confidence:'limited',steadySeconds};
+    return {reference:.33,source:'default',confidence:'limited',steadySeconds};
+  }
+  // Recovery-triggered wash: low throttle merely establishes descent potential.
+  // No sharp throttle drop is needed, and the effect starts ONLY on a rising
+  // recovery command after a meaningful period below the inferred reference.
+  function analyzeFlight(data) {
+    const trace=analysisTrace(data), est=inferReference(trace);
+    const {rate,n,throttle,armed,motion}=trace, h=est.reference, dt=1/rate;
+    const wash=new Float32Array(n);let descent=0,airEvidence=0,airborne=false,lowTime=0,lastLow=-Infinity,quietIdle=0,catchActive=false,catchAge=0,level=0;
+    for(let i=0;i<n;i++){
+      const t=i/rate, th=throttle[i];
+      if(!armed[i]){descent=0;airEvidence=0;airborne=false;lowTime=0;lastLow=-Infinity;quietIdle=0;catchActive=false;catchAge=0;level=0;continue;}
+      if(th>h*.70)airEvidence+=dt;else if(!airborne)airEvidence=Math.max(0,airEvidence-dt);
+      if(airEvidence>=.55)airborne=true;
+      // Avoid a false catch after a long, quiet, near-zero-throttle ground idle.
+      quietIdle=th<.035&&motion[i]<.10?quietIdle+dt:0;
+      if(quietIdle>=10){airborne=false;airEvidence=0;descent=0;lowTime=0;lastLow=-Infinity;catchActive=false;catchAge=0;level=0;}
+      if(!airborne)continue;
+      const low=clamp((.82*h-th)/(.82*h),0,1);
+      if(low>.12){lowTime+=dt;lastLow=t;}
+      else if(t-lastLow>1.1)lowTime=0;
+      descent+=(low-descent)*(1-Math.exp(-dt/(low>.04?.72:.80)));
+      const before=throttle[Math.max(0,i-Math.round(.20*rate))], rise=th-before;
+      if(!catchActive&&lowTime>=.28&&descent>.12&&th>=.60*h&&rise>=.12*h){
+        catchActive=true;catchAge=0;lowTime=0;
+      }
+      if(catchActive){catchAge+=dt;if((th<h*.42&&rise<=0)||descent<.025||catchAge>3.5)catchActive=false;}
+      const target=catchActive?descent*clamp((th-.48*h)/(.76*h),0,1):0;
+      level+=(target-level)*(1-Math.exp(-dt/(target>level?.055:.24)));
+      wash[i]=clamp(level,0,1);
+    }
+    const events=[];let current=null;
+    for(let i=0;i<n;i++){
+      const strength=wash[i];
+      if(strength>=.055){
+        if(!current)current={start:i/rate,end:i/rate,peak:i/rate,strength};
+        current.end=i/rate;
+        if(strength>current.strength){current.strength=strength;current.peak=i/rate;}
+      }else if(current){if(current.strength>=.09)events.push(current);current=null;}
+    }
+    if(current&&current.strength>=.09)events.push(current);
+    return {...est,rate,wash,events};
+  }
+  function renderPlan(data,p,requestedDuration=0) {
+    p=profile(p);const start=p.offset/1000;
+    const available=Math.max(0,data.duration-start);
+    if(start>=data.duration)throw new Error('Offset is beyond the end of the flight log.');
+    const seconds=requestedDuration>0?Number(requestedDuration):available;
+    if(!Number.isFinite(seconds)||seconds<=0)throw new Error('Invalid output duration.');
+    if(seconds>MAX_SECONDS)throw new Error('Output exceeds 20 minutes. Set a shorter output duration.');
+    return {start,seconds,frames:Math.max(1,Math.round(seconds*FS)),channels:p.stereo?2:1};
+  }
+  function rng32(seed=294387){return ()=>{seed^=seed<<13;seed^=seed>>>17;seed^=seed<<5;return (seed>>>0)/4294967296;};}
+  function wavHeader(frames,channels=2) {
+    const b=new ArrayBuffer(44),v=new DataView(b);const s=(i,t)=>{for(let j=0;j<t.length;j++)v.setUint8(i+j,t.charCodeAt(j));};
+    const bytes=frames*channels*2;s(0,'RIFF');v.setUint32(4,36+bytes,true);s(8,'WAVE');s(12,'fmt ');v.setUint32(16,16,true);v.setUint16(20,1,true);v.setUint16(22,channels,true);
+    v.setUint32(24,FS,true);v.setUint32(28,FS*channels*2,true);v.setUint16(32,channels*2,true);v.setUint16(34,16,true);s(36,'data');v.setUint32(40,bytes,true);return b;
+  }
+  // Synthesize directly to bounded PCM chunks (no giant floating-point audio buffer).
+  function synthesize(data,settings,duration=0,onProgress=()=>{}) {
+    const p=profile(settings),plan=renderPlan(data,p,duration);
+    if(!data.armed)throw new Error('No armed samples in the selected mapping.');
+    const {start,frames,channels}=plan, maxRPM=rpmEstimate(p), random=rng32();
+    const powerAlpha=1-Math.exp(-1/(FS*p.response/1000)),envAlpha=1-Math.exp(-1/(FS*.025));
+    const harmonics=[1,p.blades,2*p.blades,3*p.blades,4*p.blades,7,14];
+    const weights=[.11,1,.43,.20,.10,.12,.06], mixer=[[1,1,-1],[-1,1,1],[-1,-1,-1],[1,-1,1]];
+    const motors=mixer.map((m,i)=>({m,power:0,phase:random()*TAU,phases:harmonics.map(()=>random()*TAU),hp:0,lp:0,speed:0,rough:0,washPhase:i*1.57,pan:i===0||i===3?-.35:.35}));
+    const airFactor=p.air/65,motorFactor=p.motor/50,mix=p.mix/100;
+    const hpA=1-Math.exp(-TAU*450/FS),lpA=1-Math.exp(-TAU*8500/FS);
+    const chunkFrames=FS*2, chunks=[];let peak=0,ptr=0,env=0;
+    const analysis=p.wash>0?analyzeFlight(data):null;
+    const washTrace=analysis?.wash, washRate=analysis?.rate||50;
+    const t=data.times,n=t.length;
+    while(ptr<n-2&&t[ptr+1]<start)ptr++;
+    let count=0;
+    for(let chunkStart=0;chunkStart<frames;chunkStart+=chunkFrames){
+      const len=Math.min(chunkFrames,frames-chunkStart),out=new Int16Array(len*channels);
+      for(let j=0;j<len;j++){
+        const ix=chunkStart+j,ts=start+ix/FS;
+        while(ptr<n-2&&t[ptr+1]<=ts)ptr++;
+        let r=0,q=0,y=0,th=0,armed=0;
+        if(ts>=0&&ts<data.duration){
+          const gap=t[ptr+1]-t[ptr],f=clamp((ts-t[ptr])/Math.max(.000001,gap),0,1);
+          const u=(arr)=>ts>=t[n-1]?arr[n-1]:gap>1?(ts-t[ptr]<.15?arr[ptr]:0):arr[ptr]+(arr[ptr+1]-arr[ptr])*f;
+          r=u(data.roll);q=u(data.pitch);y=u(data.yaw);th=u(data.throttle);
+          armed=ts>=t[n-1]?data.arm[n-1]:(gap>1&&ts-t[ptr]>.15)?0:data.arm[ptr];
+        }
+        env+=(armed-env)*envAlpha;
+        // The complete log is analyzed before rendering. Positive offset trims the
+        // resulting timeline, not the flight history that drives recovery prediction.
+        let turbulence=0;
+        if(washTrace&&ts>=0&&ts<data.duration){
+          const wx=ts*washRate,wi=Math.min(washTrace.length-1,Math.floor(wx));
+          turbulence=washTrace[wi]+(washTrace[Math.min(wi+1,washTrace.length-1)]-washTrace[wi])*(wx-wi);
+        }
+        let l=0,rr=0;
+        if(env>0.00001){
+          for(let i=0;i<4;i++){
+            const m=motors[i],cmd=clamp(th+mix*(.19*(m.m[0]*r+m.m[1]*q)+.12*m.m[2]*y),0,1);
+            m.power+=(cmd-m.power)*powerAlpha;
+            m.rough+=(random()*2-1-m.rough)*.003;
+            const rough=p.wash/100*turbulence;
+            m.washPhase=(m.washPhase+TAU*(13+i*4+m.rough*5)/FS)%TAU;
+            const flutter=.075*Math.sin(m.washPhase)+.14*m.rough;
+            const rpm=(p.idle+(maxRPM-p.idle)*Math.pow(m.power,.72))*(1+(i-1.5)*.009+rough*flutter);
+            const hz=rpm/60;m.phase=(m.phase+TAU*hz/FS)%TAU;
+            let tone=0;
+            for(let h=0;h<harmonics.length;h++){
+              const hHz=harmonics[h]*hz;if(hHz>=FS*.49)continue;
+              const aliasTaper=clamp((FS*.49-hHz)/(FS*.06),0,1);
+              const fl=h===0||h>=5?motorFactor:1;
+              tone+=weights[h]*fl*aliasTaper*Math.sin(harmonics[h]*m.phase+m.phases[h]);
+            }
+            const noise=(random()*2-1)*1.732;
+            m.hp+=(noise-m.hp)*hpA; m.lp+=(noise-m.hp-m.lp)*lpA;
+            const amp=.025+.24*Math.pow(m.power,.85);
+            const v=amp*(tone*(1+rough*.20*Math.sin(m.washPhase+.9))+.8*m.lp*(.25+m.power)*airFactor*(1+rough*3));
+            l+=v*Math.sqrt((1-m.pan)/2);rr+=v*Math.sqrt((1+m.pan)/2);
+          }
+        }
+        const fade=Math.min(1,(ix+1)/(FS*.045),(frames-ix)/(FS*.045)),amp=env*fade;
+        const a=Math.tanh(l*1.4)*amp,b=Math.tanh(rr*1.4)*amp;
+        if(channels===2){out[j*2]=Math.round(a*32767);out[j*2+1]=Math.round(b*32767);peak=Math.max(peak,Math.abs(out[j*2]),Math.abs(out[j*2+1]));}
+        else{out[j]=Math.round((a+b)*.5*32767);peak=Math.max(peak,Math.abs(out[j]));}
+      }
+      chunks.push(out);count+=len;onProgress(.94*count/frames);
+    }
+    // Normalize consistently to v0.1's -1.1 dBFS peak without amplifying an almost silent export.
+    const gain=peak>0?Math.min(5,.88*32767/peak):1;const waveform=[];
+    const bucket=Math.max(1,Math.ceil(frames/220));let bucketPeak=0,frame=0;
+    for(let ci=0;ci<chunks.length;ci++){
+      const arr=chunks[ci];
+      for(let i=0;i<arr.length;i+=channels){
+        for(let c=0;c<channels;c++){arr[i+c]=clamp(Math.round(arr[i+c]*gain),-32767,32767);bucketPeak=Math.max(bucketPeak,Math.abs(arr[i+c])/32767);}
+        if(++frame%bucket===0){waveform.push(bucketPeak);bucketPeak=0;}
+      }
+      onProgress(.94+.06*(ci+1)/chunks.length);
+    }
+    if(frame%bucket)waveform.push(bucketPeak);
+    return {header:wavHeader(frames,channels),chunks:chunks.map(x=>x.buffer),waveform,frames,channels,seconds:frames/FS,peak:peak*gain/32767};
+  }
+  function demoCSV(){
+    let s='Date,Time,CH1(us),CH2(us),CH3(us),CH4(us),CH5(us)\n';
+    for(let i=0;i<240;i++){
+      const x=i/10,th=x<1?0:x<4?(x-1)*.14:x<7?.38:x<8?.91:x<10?.27:x<11?.82:x<13?.15:x<19?.40+.10*Math.sin(x*2):Math.max(0,.4-(x-19)*.16);
+      const r=x>11&&x<13?Math.sin((x-11)*Math.PI)*.85:0,q=x>14&&x<16?Math.sin((x-14)*Math.PI)*.9:0,y=x>16&&x<19?.3*Math.sin(x*2):0;
+      const stamp='12:00:'+String(Math.floor(x)).padStart(2,'0')+'.'+String(i%10)+'00';
+      s+='2026-01-01,'+stamp+','+[Math.round(1500+r*512),Math.round(1500+q*512),Math.round(988+th*1024),Math.round(1500+y*512),2012].join(',')+'\n';
+    }return s;
+  }
+  const api={FS,MAX_SECONDS,DEFAULT,DEFAULT_MAP,profile,rpmEstimate,parseCSV,autoMap,prepare,analyzeFlight,renderPlan,synthesize,wavHeader,demoCSV};
+  if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.RotorSound=api;
+})(typeof self!=='undefined'?self:globalThis);

@@ -1,0 +1,277 @@
+'use strict';
+const R=window.RotorSound,$=id=>document.getElementById(id);
+const STORAGE='rotorsound.profiles.v1',DRAFT='rotorsound.draft.v1';
+const builtin={id:'seeker-trial',builtIn:true,settings:{...R.DEFAULT},mapping:{...R.DEFAULT_MAP}};
+const builtin2={id:'generic',builtIn:true,settings:{...R.DEFAULT,name:'Generic 5-inch · trial',cells:6,kv:1900,diam:5,pitch:4,blades:3,idle:2500,offset:0},mapping:{...R.DEFAULT_MAP}};
+const builtins=[builtin,builtin2];
+let custom=[],currentId=builtin.id,p=R.profile(builtin.settings),map={...R.DEFAULT_MAP};
+let log=null,data=null,flightAnalysis=null,filename='',worker=null,busy=false,outputURL=null,outputBlob=null,outputName='',outputWave=null,renderToken=0;
+let storageWorks=true,dirty=false;
+const controls={};
+function loadJSON(key){try{return JSON.parse(localStorage.getItem(key)||'null');}catch{return null;}}
+function saveJSON(key,value){try{localStorage.setItem(key,JSON.stringify(value));return true;}catch{storageWorks=false;$('savedLabel').textContent='Storage unavailable';return false;}}
+function cleanMapping(v){
+ const out={...R.DEFAULT_MAP};
+ if(v&&typeof v==='object'){
+  for(const k of ['roll','pitch','throttle','yaw','arm'])if(typeof v[k]==='string')out[k]=v[k].slice(0,100);
+  out.armHigh=v.armHigh!==false;
+  for(const k of ['low','mid','high'])if(Number.isFinite(Number(v[k])))out[k]=Number(v[k]);
+  if(!(out.low<out.mid&&out.mid<out.high)){out.low=988;out.mid=1500;out.high=2012;}
+ }return out;
+}
+function uid(){return (globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2));}
+function cleanSaved(s){return {id:typeof s.id==='string'?s.id.slice(0,100):uid(),settings:R.profile(s.settings||s),mapping:cleanMapping(s.mapping)};}
+function getProfiles(){return [...builtins,...custom];}
+const saved=loadJSON(STORAGE);
+if(Array.isArray(saved))custom=saved.filter(s=>s&&typeof s==='object').slice(0,100).map(cleanSaved).filter(s=>!builtins.some(b=>b.id===s.id));
+const draft=loadJSON(DRAFT);
+if(draft&&draft.settings){currentId=getProfiles().some(x=>x.id===draft.id)?draft.id:builtin.id;p=R.profile(draft.settings);map=cleanMapping(draft.mapping);dirty=!!draft.dirty;}
+function persistDraft(){saveJSON(DRAFT,{id:currentId,settings:p,mapping:map,dirty});}
+function status(id,text,err=false){const el=$(id);el.textContent=text||'';el.hidden=!text;el.classList.toggle('error',!!err);}
+function formatTime(s){if(!Number.isFinite(s))return '—';const mins=Math.floor(s/60);return mins+':'+String(Math.floor(s%60)).padStart(2,'0');}
+function formatExact(s){return formatTime(s)+' · '+s.toFixed(2)+'s';}
+function profileOptions(){
+ const sel=$('profileSelect');sel.replaceChildren();for(const x of getProfiles()){const o=document.createElement('option');o.value=x.id;o.textContent=x.settings.name+(x.builtIn?' (preset)':'');sel.append(o);}
+ sel.value=currentId;$('deleteProfile').disabled=builtins.some(x=>x.id===currentId);
+ $('savedLabel').textContent=!storageWorks?'Storage unavailable':dirty?'Edited · not saved':'On this device';
+}
+function invalidate(){
+ if(busy)cancelRender(false);
+ if(outputURL){$('audio').pause();$('audio').removeAttribute('src');$('audio').load();URL.revokeObjectURL(outputURL);outputURL=null;}
+ outputBlob=null;outputWave=null;$('playerWrap').hidden=true;$('renderStatus').hidden=true;$('audioInfo').textContent='';
+ status('renderError','');showWashStatus();$ ('outputHint').textContent=log?'Ready to generate from your flight.':'Import a log to begin.';
+ draw();estimate();
+}
+function settingChanged(key,value){
+ p=R.profile({...p,[key]:value});dirty=true;persistDraft();profileOptions();syncSettings();invalidate();
+}
+function makeSegments(id,values,key){
+ const el=$(id);for(const [v,label] of values){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.value=String(v);b.addEventListener('click',()=>settingChanged(key,v));el.append(b);}
+}
+makeSegments('cells',Array.from({length:8},(_,i)=>[i+1,(i+1)+'S']),'cells');
+makeSegments('chem',[['lipo','LiPo'],['lihv','LiHV'],['liion','Li-ion']],'chem');
+makeSegments('blades',[2,3,4,5,6].map(i=>[i,''+i]),'blades');
+const specs=[
+ ['kv','Motor KV',300,35000,100,v=>Math.round(v).toLocaleString()+' KV'],
+ ['diam','Propeller diameter',1,10,.1,v=>v.toFixed(1)+'″'],
+ ['pitch','Propeller pitch',.5,8,.1,v=>v.toFixed(1)+'″']
+],sound=[
+ ['air','Propeller air noise',0,100,1,v=>v+'%'],
+ ['motor','Motor whine',0,100,1,v=>v+'%'],
+ ['wash','Simulated prop wash',0,100,1,v=>v+'%'],
+ ['response','Motor response',5,180,5,v=>v+' ms']
+],advanced=[
+ ['idle','Armed idle RPM',500,18000,100,v=>v.toLocaleString()+' RPM'],
+ ['rpmScale','Estimated RPM trim',40,160,1,v=>v+'%'],
+ ['mix','Stick mixer strength',0,200,1,v=>v+'%']
+];
+function createSliders(id,defs){
+ for(const [k,label,min,max,step,fmt] of defs){
+  const wrap=document.createElement('div');wrap.className='slider-row';
+  const row=document.createElement('div');row.className='row';const lab=document.createElement('label');lab.htmlFor='slider-'+k;lab.textContent=label;
+  const output=document.createElement('output');output.htmlFor='slider-'+k;output.id='val-'+k;
+  row.append(lab,output);
+  const input=document.createElement('input');input.type='range';input.id='slider-'+k;input.min=min;input.max=max;input.step=step;
+  input.addEventListener('input',()=>settingChanged(k,Number(input.value)));
+  wrap.append(row,input);$(id).append(wrap);controls[k]={input,output,fmt};
+ }
+}
+createSliders('specSliders',specs);createSliders('soundSliders',sound);createSliders('advancedSliders',advanced);
+function syncSettings(){
+ for(const [k,c] of Object.entries(controls)){c.input.value=p[k];c.output.textContent=c.fmt(Number(p[k]));}
+ for(const k of ['cells','chem','blades'])for(const b of $(k).children){const selected=b.dataset.value===String(p[k]);b.classList.toggle('selected',selected);b.setAttribute('aria-pressed',selected);}
+ $('offset').value=p.offset;$('offsetRange').value=p.offset;$('stereo').value=String(p.stereo);
+ const max=R.rpmEstimate(p);$('rpmValue').textContent=Math.round(max).toLocaleString()+' RPM';$('bpf').textContent=Math.round(max/60*p.blades).toLocaleString()+' Hz';
+}
+function selectProfile(id){
+ const item=getProfiles().find(x=>x.id===id);if(!item)return;
+ currentId=id;p=R.profile(item.settings);map=cleanMapping(item.mapping);dirty=false;
+ if(log){setMapControls(true);reprepare();}else invalidate();
+ profileOptions();syncSettings();persistDraft();
+ status('profileMsg','');
+}
+$('profileSelect').addEventListener('change',()=>selectProfile($('profileSelect').value));
+$('saveProfile').addEventListener('click',()=>{
+ if(builtins.some(x=>x.id===currentId)){openName();return;}
+ const item=custom.find(x=>x.id===currentId);if(!item)return;
+ item.settings=R.profile({...p,name:item.settings.name});p=item.settings;item.mapping=cleanMapping(map);dirty=false;
+ const ok=saveJSON(STORAGE,custom);persistDraft();profileOptions();status('profileMsg',ok?'Profile updated on this device.':'Profile updated for this session; browser storage is unavailable.',!ok);
+});
+function openName(){$('newName').value=p.name.replace(/ · trial$/,'');if(typeof $('nameDialog').showModal==='function')$('nameDialog').showModal();else $('nameDialog').setAttribute('open','');$('newName').focus();}
+$('newProfile').addEventListener('click',openName);$('closeDialog').addEventListener('click',()=>{$('nameDialog').close();});
+$('nameForm').addEventListener('submit',e=>{
+ e.preventDefault();const name=$('newName').value.trim();if(!name)return;
+ if(custom.length>=100){status('profileMsg','Profile limit reached. Delete or export older profiles.',true);$('nameDialog').close();return;}
+ const item={id:uid(),settings:R.profile({...p,name}),mapping:cleanMapping(map)};custom.push(item);currentId=item.id;p=item.settings;dirty=false;
+ const ok=saveJSON(STORAGE,custom);persistDraft();profileOptions();$('nameDialog').close();status('profileMsg',ok?'Profile saved.':'Profile saved for this session only.',!ok);
+});
+$('deleteProfile').addEventListener('click',()=>{$('deleteDialog').returnValue='cancel';$('deleteDialog').showModal();});
+$('deleteDialog').addEventListener('close',()=>{
+ if($('deleteDialog').returnValue!=='delete'||builtins.some(x=>x.id===currentId))return;
+ custom=custom.filter(x=>x.id!==currentId);saveJSON(STORAGE,custom);selectProfile(builtin.id);status('profileMsg','Saved profile deleted.');
+});
+$('resetSound').addEventListener('click',()=>{
+ const selected=getProfiles().find(x=>x.id===currentId)||builtin;
+ p=R.profile({...selected.settings,offset:p.offset,stereo:p.stereo});dirty=true;persistDraft();syncSettings();profileOptions();invalidate();
+});
+function downloadBlob(blob,name){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),30000);}
+$('exportProfiles').addEventListener('click',()=>{
+ const profiles=custom.length?custom:[{id:uid(),settings:p,mapping:map}];
+ downloadBlob(new Blob([JSON.stringify({format:'RotorSound-profiles',version:1,profiles},null,2)],{type:'application/json'}),'RotorSound-profiles.json');
+ status('profileMsg','Profile backup exported. Keep it in iCloud Drive to transfer between devices.');
+});
+$('importProfiles').addEventListener('change',async e=>{
+ const file=e.target.files[0];if(!file)return;e.target.value='';
+ try{
+  if(file.size>1048576)throw new Error('Profile backup is too large.');
+  const obj=JSON.parse(await file.text());
+  if(obj.format!=='RotorSound-profiles'||obj.version!==1||!Array.isArray(obj.profiles)||!obj.profiles.length)throw new Error('This is not a RotorSound v1 profile backup.');
+  let added=0;
+  for(const raw of obj.profiles){
+   if(custom.length>=100)break;
+   if(!raw||typeof raw!=='object'||!raw.settings||typeof raw.settings!=='object')continue;
+   const entry=cleanSaved(raw);entry.id=uid();const base=entry.settings.name;let k=2;
+   while(getProfiles().some(x=>x.settings.name===entry.settings.name))entry.settings.name=base.slice(0,68)+' ('+k+++')';
+   custom.push(entry);added++;
+  }
+  if(!added)throw new Error('No valid profiles or profile limit reached.');
+  const ok=saveJSON(STORAGE,custom);profileOptions();status('profileMsg',added+' profile(s) imported'+(ok?'.':' for this session only.'),!ok);
+ }catch(e){status('profileMsg',e.message,true);}
+});
+function setMapControls(preserve){
+ const auto=R.autoMap(log);
+ for(const k of ['roll','pitch','throttle','yaw','arm']){
+  const sel=$('map-'+k);sel.replaceChildren();
+  if(k==='arm'){const opt=document.createElement('option');opt.textContent='Always armed';opt.value='';sel.append(opt);}
+  else{const opt=document.createElement('option');opt.textContent='Select column';opt.value='';sel.append(opt);}
+  for(const c of log.columns){const o=document.createElement('option');o.value=c;o.textContent=c;sel.append(o);}
+  const val=preserve&&((k==='arm'&&map[k]==='')||log.columns.includes(map[k]))?map[k]:auto[k];
+  sel.value=val;map[k]=val;
+ }
+ $('map-armHigh').value=String(map.armHigh);for(const k of ['low','mid','high'])$('map-'+k).value=map[k];
+}
+function showWashStatus(){
+ const el=$('washStatus');
+ if(!flightAnalysis){el.textContent='Prop wash is estimated automatically from your flight log.';return;}
+ const a=flightAnalysis;
+ const count=a.events.length, source=a.source==='steady'?'estimated from steady flight':'conservative estimate';
+ el.textContent='Auto reference: '+Math.round(a.reference*100)+'% throttle ('+source+'). '+count+' likely '+(count===1?'recovery':'recoveries')+(p.wash===0?' · Effect off.':'.');
+}
+function reprepare(){
+ if(!log)return;
+ try{
+  data=R.prepare(log,map);flightAnalysis=data.armed?R.analyzeFlight(data):null;status('logMsg',data.warnings.join('\n'));$('mappingStatus').textContent=data.armed?'Mapped':'Check arm';
+  $('flightState').textContent=data.armed?'Log loaded':'Check arm mapping';
+ }catch(e){data=null;flightAnalysis=null;status('logMsg',e.message,true);$('mappingStatus').textContent='Check mapping';}
+ invalidate();
+}
+for(const k of ['roll','pitch','throttle','yaw','arm','armHigh','low','mid','high']){
+ $('map-'+k).addEventListener('change',()=>{
+  const v=$('map-'+k).value;map[k]=k==='armHigh'?v==='true':['low','mid','high'].includes(k)?Number(v):v;dirty=true;persistDraft();profileOptions();reprepare();
+ });
+}
+$('resetMap').addEventListener('click',()=>{map=R.autoMap(log);setMapControls(false);dirty=true;persistDraft();profileOptions();reprepare();});
+async function importFile(file){
+ if(!file)return;
+ try{
+  if(file.size>40*1024*1024)throw new Error('CSV is larger than 40 MB. Export a shorter log.');
+  await loadFlight(await file.text(),file.name);
+ }catch(e){status('logMsg',e.message,true);}
+}
+async function loadFlight(text,name){
+ try{
+  const next=R.parseCSV(text);if(next.duration>3600)throw new Error('Logs longer than 1 hour are not supported.');
+  log=next;filename=name;$('fileName').textContent=name;$('fileDesc').textContent='EdgeTX flight log imported';
+  $('metrics').hidden=false;$('logDuration').textContent=formatTime(log.duration);$('logRate').textContent=log.rate.toFixed(1)+' Hz';$('logSamples').textContent=log.times.length.toLocaleString();$('mappingDetails').hidden=false;
+  setMapControls(true);reprepare();persistDraft();
+ }catch(err){status('logMsg',err.message,true);$('flightState').textContent=log?'Previous log retained':'Import failed';}
+}
+$('fileInput').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';importFile(f);});
+$('demoBtn').addEventListener('click',()=>loadFlight(R.demoCSV(),'Demo flight.csv'));
+for(const name of ['dragover','dragenter'])$('dropZone').addEventListener(name,e=>{e.preventDefault();$('dropZone').classList.add('drag');});
+for(const name of ['dragleave','drop'])$('dropZone').addEventListener(name,e=>{e.preventDefault();$('dropZone').classList.remove('drag');});
+$('dropZone').addEventListener('drop',e=>importFile(e.dataTransfer.files[0]));
+$('offsetRange').addEventListener('input',()=>settingChanged('offset',Number($('offsetRange').value)));
+$('offset').addEventListener('change',()=>settingChanged('offset',Number($('offset').value)));
+$('offsetMinus').addEventListener('click',()=>settingChanged('offset',p.offset-10));
+$('offsetPlus').addEventListener('click',()=>settingChanged('offset',p.offset+10));
+$('seekerOffset').addEventListener('click',()=>settingChanged('offset',1040));
+$('zeroOffset').addEventListener('click',()=>settingChanged('offset',0));
+$('stereo').addEventListener('change',()=>settingChanged('stereo',$('stereo').value==='true'));
+$('duration').addEventListener('input',invalidate);
+function readDuration(){
+ const val=$('duration').value;
+ if(val==='')return 0;const n=Number(val);if(!Number.isFinite(n)||n<=0||n>R.MAX_SECONDS)throw new Error('Enter an output length between 0.01 and 1200 seconds, or leave blank for auto.');return n;
+}
+function estimate(){
+ $('render').disabled=busy||!data||!data.armed;
+ if(!data){$('estimate').textContent='Select a flight first.';return;}
+ try{const plan=R.renderPlan(data,p,readDuration());const mb=44+plan.frames*plan.channels*2;
+  $('estimate').textContent=formatExact(plan.seconds)+' · '+(mb/1e6).toFixed(1)+' MB WAV'+(plan.seconds>300?' · Long render; keep app open.':'');
+  $('endTime').textContent=formatTime(plan.seconds);
+ }catch(e){$('estimate').textContent=e.message;$('render').disabled=true;}
+}
+function draw(){
+ const cvs=$('trace'),ctx=cvs.getContext('2d');const w=cvs.clientWidth||320,h=cvs.clientHeight||120,dpr=Math.min(2,window.devicePixelRatio||1);
+ cvs.width=Math.round(w*dpr);cvs.height=Math.round(h*dpr);ctx.scale(dpr,dpr);ctx.clearRect(0,0,w,h);const top=8,bottom=h-8;
+ ctx.strokeStyle='#263a2b';ctx.lineWidth=1;for(let i=0;i<=4;i++){const y=top+(bottom-top)*i/4;ctx.beginPath();ctx.moveTo(0,y);ctx.lineTo(w,y);ctx.stroke();}
+ if(outputWave){$('graphLabel').textContent='GENERATED WAVEFORM';const a=outputWave,mid=h/2;ctx.strokeStyle='#a9f371';ctx.lineWidth=Math.max(1,w/a.length*.60);for(let i=0;i<a.length;i++){const x=(i+.5)/a.length*w,k=Math.max(1,a[i]*(h*.43));ctx.beginPath();ctx.moveTo(x,mid-k);ctx.lineTo(x,mid+k);ctx.stroke();}return;}
+ $('graphLabel').textContent=flightAnalysis&&p.wash>0&&flightAnalysis.events.length?'THROTTLE · WASH EVENTS':'THROTTLE TRACE';
+ if(!data){$('graphTime').textContent='—';$('endTime').textContent='—';ctx.strokeStyle='#50634e';ctx.setLineDash([4,5]);ctx.beginPath();ctx.moveTo(0,h/2);ctx.lineTo(w,h/2);ctx.stroke();return;}
+ $('graphTime').textContent=log.rate.toFixed(1)+' Hz';$('endTime').textContent=formatTime(data.duration);ctx.beginPath();
+ const step=Math.max(1,Math.floor(data.times.length/1000));
+ ctx.moveTo(0,bottom);
+ for(let i=0;i<data.times.length;i+=step){ctx.lineTo(data.times[i]/data.duration*w,bottom-data.throttle[i]*(bottom-top));}
+ ctx.lineTo(w,bottom);ctx.closePath();const grad=ctx.createLinearGradient(0,top,0,bottom);grad.addColorStop(0,'#9cea644d');grad.addColorStop(1,'#9cea6407');ctx.fillStyle=grad;ctx.fill();
+ ctx.beginPath();for(let i=0;i<data.times.length;i+=step){const x=data.times[i]/data.duration*w,y=bottom-data.throttle[i]*(bottom-top);if(i===0)ctx.moveTo(x,y);else ctx.lineTo(x,y);}
+ ctx.strokeStyle='#b1f66b';ctx.lineWidth=1.4;ctx.stroke();
+ if(flightAnalysis&&p.wash>0){
+  // Amber marks indicate model predictions, not measured prop wash.
+  for(const event of flightAnalysis.events){
+   const left=event.start/data.duration*w,right=event.end/data.duration*w;
+   ctx.fillStyle='rgba(255,181,71,.22)';ctx.fillRect(left,top,Math.max(2,right-left),bottom-top);
+   ctx.fillStyle='#ffb547';ctx.fillRect(event.peak/data.duration*w,top,Math.max(1,1.5),bottom-top);
+  }
+ }
+ if(p.offset>0){const x=Math.min(w,p.offset/1000/data.duration*w);ctx.fillStyle='#ffffff20';ctx.fillRect(0,0,x,h);ctx.strokeStyle='#edf8d2';ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
+}
+window.addEventListener('resize',draw);
+function setBusy(v){busy=v;$('cancel').hidden=!v;$('render').disabled=v||!data||!data.armed;$('render').textContent=v?'Rendering…':'✳ Generate audio';}
+function cancelRender(show=true){renderToken++;if(worker){worker.terminate();worker=null;}setBusy(false);$('renderStatus').hidden=true;if(show)status('renderError','Render cancelled.');estimate();}
+$('cancel').addEventListener('click',()=>cancelRender());
+$('render').addEventListener('click',()=>{
+ if(!data||busy)return;
+ let dur;try{dur=readDuration();R.renderPlan(data,p,dur);}catch(e){status('renderError',e.message,true);return;}
+ invalidate();setBusy(true);$('renderStatus').hidden=false;$('progress').value=0;$('progressText').textContent='Synthesizing four motors…';$('progressPct').textContent='0%';const token=++renderToken;
+ try{
+  worker=new Worker('./worker.js');
+  worker.onmessage=e=>{
+   if(token!==renderToken)return;
+   const msg=e.data;
+   if(msg.type==='progress'){const pct=Math.min(100,Math.round(msg.progress*100));$('progress').value=pct;$('progressPct').textContent=pct+'%';if(pct>=94)$('progressText').textContent='Preparing WAV…';return;}
+   if(msg.type==='error'){cancelRender(false);status('renderError',msg.message,true);return;}
+   if(msg.type==='done'){
+    worker.terminate();worker=null;setBusy(false);$('renderStatus').hidden=true;outputBlob=new Blob([msg.header,...msg.chunks],{type:'audio/wav'});
+    outputURL=URL.createObjectURL(outputBlob);outputName='RotorSound-'+filename.replace(/\.csv$/i,'').replace(/[^a-zA-Z0-9_ -]/g,'').trim()+'.wav';outputWave=msg.waveform;
+    $('audio').src=outputURL;$('download').href=outputURL;$('download').download=outputName;
+    $('audioInfo').textContent=msg.seconds.toFixed(2)+' s · 48 kHz · '+(msg.channels===2?'Stereo':'Mono')+' · '+(outputBlob.size/1e6).toFixed(1)+' MB';
+    $('graphTime').textContent=msg.seconds.toFixed(2)+' s';$('outputHint').textContent='Preview before saving to your editor.';
+    $('playerWrap').hidden=false;$('share').hidden=!(navigator.share&&navigator.canShare&&navigator.canShare({files:[new File(['x'],'test.wav',{type:'audio/wav'})]}));
+    draw();estimate();
+   }
+  };
+  worker.onerror=e=>{if(token===renderToken){cancelRender(false);status('renderError','Audio worker could not run. Open the app from its hosted HTTPS URL (or a local web server). '+(e.message||''),true);}};
+  worker.postMessage({data,settings:p,duration:dur});
+ }catch(err){cancelRender(false);status('renderError',err.message,true);}
+});
+$('share').addEventListener('click',async()=>{
+ if(!outputBlob)return;
+ try{const f=new File([outputBlob],outputName,{type:'audio/wav'});if(!navigator.canShare({files:[f]}))throw new Error('Sharing this file is not supported. Use Save WAV instead.');await navigator.share({files:[f],title:'RotorSound audio'});}catch(e){if(e.name!=='AbortError')status('renderError',e.message,true);}
+});
+$('helpBtn').addEventListener('click',()=>{const open=$('help').hidden;$('help').hidden=!open;$('helpBtn').setAttribute('aria-expanded',String(open));});
+function updateNetwork(){$('onlineState').textContent=navigator.onLine?'Local':'Offline';}
+window.addEventListener('online',updateNetwork);window.addEventListener('offline',updateNetwork);
+updateNetwork();profileOptions();syncSettings();showWashStatus();draw();estimate();
+if('serviceWorker'in navigator&&(location.protocol==='https:'||location.hostname==='localhost'||location.hostname==='127.0.0.1')){
+ navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{$('offlineStatus').textContent='App cached for offline use';}).catch(()=>{$('offlineStatus').textContent='Offline cache unavailable';});
+}else $('offlineStatus').textContent='Host on HTTPS to enable offline use';
