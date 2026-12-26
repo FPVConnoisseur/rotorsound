@@ -1,72 +1,124 @@
-# RotorSound v0.4
+# RotorSound
 
-A private-by-design static web app that turns **EdgeTX radio stick logs** into a synthesized FPV motor / propeller soundtrack. No server, account, analytics, audio samples, dependencies, or external requests are required. The public repository does not include anyone's actual flight data.
+**Bring FPV flight footage to life with synthesized motor and propeller sound.**
 
-## Use it
+## [Launch RotorSound](https://fpvconnoisseur.github.io/rotorsound/)
 
-1. On EdgeTX, set a model Special Function to **SD Logs** at 0.1 s, triggered by the same armed position as your arm switch.
-2. After a flight, connect the radio using the data USB port, choose USB Storage (SD), and find the corresponding CSV in the radio's `LOGS` directory.
-3. Open RotorSound in a recent browser, select a drone profile, and import your CSV. The default output mapping is AETR on CH1–CH4, arm on CH5 high, with 988/1500/2012 µs endpoints. Confirm against your own Betaflight receiver/channel order; use the mapping controls to override it. If logging is started only when armed and you have no arm column, select **Always armed**.
-4. Tune motor KV, propeller dimensions/blade count, battery configuration, and sound. The built-in profiles are starting estimates, not manufacturer specs.
-5. Set camera offset. A **positive** value removes that much time from the beginning of the log; a **negative** value adds silence. The initial Seeker test aligned at about +1040 ms, but check each camera/flight. Enter the target video duration in seconds if you need a precisely matching audio length (otherwise output is the remaining log).
-6. **Generate audio**, listen to the result, then tap **Save WAV** or (where supported) Share to Files/editor. Add the WAV beginning at 0:00 in your edit.
-7. Save custom profiles on the device; export/import a JSON backup to move them to another device. No flight logs or audio are placed in browser storage.
+RotorSound is a free-to-access, mobile-friendly web app that converts EdgeTX radio stick logs into a synchronized audio track for your flight videos. It is designed for pilots whose onboard camera does not record usable audio, or who want a clean motor soundtrack to mix beneath music.
 
-There is a made-up demo log for trying the workflow without a radio.
+**Current version: v0.4 (experimental).** No account, Blackbox recording or audio samples required. Flight logs are processed on your device, not uploaded to a server.
 
-## Prop wash feedback (v0.4)
+### Features
 
-- Set your camera offset and output length first. All feedback times refer to the **video/audio timeline**, not the raw log. Use comma-separated seconds or minutes:seconds (e.g. `30, 54.2, 1:12.5`).
-- Enter visible prop wash in **Confirmed** and incorrect predictions in **Incorrect automatic predictions**. Open Automatic predictions to see unmodified prediction windows and peaks in video time; Reject adds a predicted peak to the incorrect list.
-- Choose **Assist** to retain a nearby automatic event, align a new marker to a nearby recovery cue when one exists, or use the given time if there is no such cue. A throttle spike is not required. **Exact** places the flutter peak at the supplied time; **Annotations only** does not change audio. A rejected prediction is suppressed if assist is enabled. A marker must lie within armed logged footage at the selected offset. Re-generate audio after changing feedback.
-- Check **Trainer review complete** only after inspecting the full exported video interval. This enables positive-only labeling: list the real wash you see in the video; unmatched predictions are exported as inferred negatives for training, while predictions close to a confirmed marker remain uncertain. Other unmarked reviewed periods are likely negative examples. These inferred negatives do not modify audio. Otherwise, only explicit positive and negative marks are used; unknown periods are not assumed wash-free.
-- **Export training data** saves a local JSON containing normalized time-relative controls, profile, mapping, offset, reviewed interval, entered labels, unmodified detector events and applied timing. No raw calendar timestamps or unrelated telemetry are exported. Demo exports are marked synthetic and excluded by the research trainer. Feedback stays in the current session; export before changing flights or closing the tab. Nothing is sent to a server.
-- The stable recovery detector is the default; select **Continuous · experimental (v0.4)** in Sound tuning to test the additional steady-descent cue. The selection is remembered locally.
+- Four simulated motor signals that respond to throttle, roll, pitch and yaw, with interpolated controls and adjustable motor response.
+- Configurable motor KV, battery cell count and chemistry, propeller diameter, pitch and blade count.
+- Motor harmonics, aerodynamic noise and optional prop wash flutter.
+- Custom drone profiles, stored locally with JSON backup and restore.
+- Adjustable camera synchronization and output duration.
+- 48 kHz, 16-bit mono or stereo WAV export for video editors.
+- Optional manual prop wash correction and training-data export.
+- Installable web app that can work offline after the initial load.
 
-### Offline research/training
+## Getting started
 
-The live app does **not** learn on-device yet. The research trainer `train_feedback.py` consumes the exported JSONs, derives causal 10 Hz stick-history features, converts approximate markers into weak labels, and holds out whole flights during cross-validation. It avoids treating unreviewed areas as negatives and de-duplicates repeated exports of the same log. Install NumPy and scikit-learn in an offline research environment only and run:
+### 1. Record radio inputs
+
+Use an EdgeTX-compatible transmitter with SD logging enabled. In your model's Special Functions menu, configure **SD Logs** at a **0.1 s** interval (10 Hz), triggered by the same switch position that arms your drone. Logging only while armed makes it easier to match recordings to flights.
+
+After flying, connect your radio using its data-capable USB port and select USB Storage (SD), or remove the SD card and use a reader. Find the corresponding CSV file in the radio's LOGS directory. If the radio clock is incorrect, use file order and flight duration to identify the correct log.
+
+### 2. Generate your soundtrack
+
+1. Open [RotorSound](https://fpvconnoisseur.github.io/rotorsound/) in a recent browser. To explore without a flight log, try the built-in synthetic demo.
+2. Import the CSV and verify channel mapping. The starting mapping is AETR (CH1 roll, CH2 pitch, CH3 throttle, CH4 yaw), CH5 high = armed, with 988/1500/2012 microsecond endpoints. Adjust the mapping and endpoints to match your radio. For an armed-only log without an arm channel, select **Always armed**.
+3. Select a starting drone profile or set the motor, propeller and battery specifications yourself. Built-in profiles are adjustable examples, not authoritative manufacturer specifications.
+4. Adjust the camera offset and, optionally, the target video duration.
+5. Select **Generate audio**, preview the result, and use **Save WAV** or Share (where supported) to export it to Files or your video editor.
+6. Place the WAV at the beginning of the matching video clip. Adjust its mix level to taste. Save a custom profile if you want to reuse your configuration.
+
+### 3. Synchronize with video
+
+Camera recording and radio logging may start at different times, even when both are triggered by arming. Start with a zero offset and compare an obvious throttle change, such as a punch-out, against the picture.
+
+- **Positive offset:** trims time from the beginning of the synthesized audio; use when the audio response occurs too late in the video.
+- **Negative offset:** adds silence before the audio; use when the audio response occurs too early.
+
+For example, +500 ms trims half a second from the beginning of the audio. Camera delays vary; measure the offset for your own equipment rather than assuming one universal value. Set the target video duration in seconds to generate a matching length.
+
+### Mobile and offline use
+
+RotorSound is designed for recent mobile and desktop browsers. On iPhone or iPad, open the app in Safari and use Share > Add to Home Screen. Load the hosted app once online before relying on offline access. No native app installation is required. Device-specific Safari installation and download behavior still needs wider testing.
+
+If rendering is slow or memory is limited, choose mono and shorter clips. Current output is limited to 20 minutes; a full-length stereo WAV can occupy about 230 MB before browser overhead.
+
+## Prop wash and feedback
+
+The automatic prop wash effect adds irregular flutter to likely turbulent airflow events. It is optional, and can be reduced or disabled in Sound tuning. The default **Recovery** detector looks for recovery after inferred descent; **Continuous (experimental)** also considers sustained powered descent and maneuver history, including events without a throttle spike.
+
+The detector cannot directly observe airflow, vertical velocity or gyro oscillations from stick inputs. Some real events may be missed, and an ordinary maneuver can be misidentified as prop wash. The experimental detector is opt-in because independent proxy testing has not yet demonstrated a meaningful improvement.
+
+### Correcting a soundtrack
+
+1. Set the camera offset and output length first. Feedback times are relative to the matching video/audio timeline, not the raw CSV.
+2. Enter approximate times of visible prop wash in **Confirmed prop wash**, separated by commas. Seconds or minutes:seconds are accepted (for example, 12.5, 28, 1:03.2).
+3. Optionally open **Automatic predictions** to see predicted event windows and peaks, and reject an incorrect prediction. You can also type times directly in the incorrect-predictions field.
+4. Choose **Assist** to snap a marker toward a nearby predicted event or recovery cue when available; **Exact** to place the flutter peak at the specified time; or **Annotations only** to leave the audio unchanged. Assist and Exact can suppress explicitly rejected predictions. Regenerate audio after editing markers.
+
+### Help improve future versions
+
+You do not have to hear every false prediction to contribute useful training data. Watch the video and mark the visible events you are confident about. When you have reviewed the entire exported interval, check **Trainer review complete**. Unlisted automatic predictions then become inferred negative examples, except predictions close to confirmed markers, which remain uncertain. These inferred negatives are training labels only and do not automatically suppress sound. Leave the checkbox off for partially reviewed flights.
+
+Select **Export training data** before closing the tab or changing flights. This saves a local JSON of normalized, time-relative stick controls, profile and mapping, alignment, review status, annotations, predictions and applied timing. It excludes raw calendar timestamps and unrelated telemetry. The app does not upload the export or learn automatically on-device; future models can be trained and evaluated offline from contributed data.
+
+Report bugs, compatibility issues, or suggestions through [GitHub Issues](https://github.com/FPVConnoisseur/rotorsound/issues). Include your device/browser, app version and relevant reproduction steps. Share training exports only if you are comfortable doing so; do not post sensitive flight data publicly.
+
+## Privacy and limitations
+
+- Logs and rendered audio are processed locally in the browser. The normal workflow requires no account, analytics or backend processing.
+- Drone profiles and preferences are stored in browser storage. Export a backup to move between devices or protect against browser storage clearing. Imported log data and audio are not persisted by the app, and feedback is session-only.
+- The output is **synthesized**, not recovered original audio. Stick logs are commands rather than actual motor RPM, ESC telemetry, attitude or measured airflow. Battery sag, flight-controller corrections and camera vibration are not reconstructed.
+- Interpolation and smoothing bridge the intervals between radio samples; they do not recover missing high-frequency measurements. Results depend on the quality of the log, configuration and synchronization.
+- The app currently targets EdgeTX-style CSV logs. Radio firmware, logging fields and channel order can vary. Check compatibility before relying on it for a project.
+
+## Developer notes
+
+The website uses plain HTML, CSS and JavaScript. No build step or runtime dependencies are required. Serve the repository root with a local web server for development:
+
+```sh
+python3 -m http.server 8000
+```
+
+Open http://localhost:8000/ and run engine regression tests with:
+
+```sh
+node tests/engine.test.cjs
+```
+
+- index.html, style.css, app.js — interface, profiles, playback and export.
+- engine.js — log parsing, channel mapping, procedural synthesis, wash heuristics and WAV encoding.
+- worker.js — background audio rendering.
+- manifest.webmanifest, sw.js, icons/ — installation and offline caching.
+- tests/engine.test.cjs — regression tests.
+- train_feedback.py — optional offline research trainer.
+
+The engine uses real sample timestamps, linear interpolation, exponential motor smoothing, a simplified quad mixer, estimated loaded RPM, blade-pass harmonics, filtered aerodynamic noise, fades and peak normalization. Disarmed data fades to silence; prolonged log gaps are held briefly and then silenced.
+
+### Research and model training
+
+The experimental Python trainer requires NumPy and scikit-learn; neither is needed by the web app. It derives causal stick-history features, uses approximate annotations as weak labels, de-duplicates repeated exports, excludes synthetic demos and holds out entire flights for validation.
 
 ```sh
 python train_feedback.py /path/to/private/exports/*.json --output /path/to/candidate.json
 ```
 
-At least 5 distinct labeled flights and 10 confirmed annotations are required to fit a preliminary model; 10–20+ diverse flights are preferable. This produces an experimental candidate and grouped metrics, **not** an automatic live model update. Timestamp labels are subjective and approximate; candidate weights need independent event-level and audio evaluation before any new release. Keep flight exports and research candidates outside the public repository.
- 
+A preliminary fit requires at least five distinct labeled flights and ten confirmed annotations; 10–20 or more diverse flights are preferable. Candidate weights require independent event-level and audio evaluation before release. Keep private exports outside this repository.
 
-## Deployment: GitHub Pages
+The continuous detector is exploratory. In a test against public racing-flight kinematic proxies, it did not improve recovery matches relative to the stable detector. Those proxies are not confirmed wash labels. For aerodynamic context, see Veismann, Dougherty & Gharib (2023), [Effects of rotor separation on the axial descent performance of dual-rotor configurations](https://www.cambridge.org/core/journals/flow/article/effects-of-rotor-separation-on-the-axial-descent-performance-of-dualrotor-configurations/BE7FE0D2E732E777CBD43F8E65CA0692). The thresholds are not fitted from that study.
 
-This folder is the complete website. No build tools or npm install needed.
+### Deployment
 
-- Create a new public GitHub repository named `rotorsound` (if using GitHub Free).
-- Extract the ZIP and upload the **contents** to the repository's root, including the `icons/` directory and `.nojekyll`. Do not upload the ZIP itself or put the contents inside an extra nesting folder.
-- In repository Settings > Pages, choose **Deploy from a branch**, branch `main`, folder `/ (root)`, then Save.
-- Once GitHub reports the deployment as ready, open the Pages URL shown in Settings. It usually follows `https://<username>.github.io/rotorsound/`.
-- On iPhone/iPad, open the app in Safari and use Share > Add to Home Screen. Load it once online before trying it offline. Profiles use localStorage; browser storage or home screen app data can be removed by the OS, so keep JSON backups.
-- When changing the app, increment the `CACHE` name in `sw.js` and keep the version query strings for engine, app and worker scripts in sync across `index.html`, `app.js`, `worker.js`, and `sw.js` so clients update the offline asset cache.
+The public app is hosted on GitHub Pages. A self-hosted deployment can serve the repository root as static files over HTTPS. When updating application assets, increment the service worker cache version and synchronize script-version query strings across index.html, app.js, worker.js and sw.js.
 
-For private/local testing run a local web server from this folder, e.g. `python3 -m http.server 8000`. Open `http://localhost:8000/`. Opening the multi-file index directly from Files/Finder will not reliably allow the background worker.
+## Project status
 
-## Engine
-
-- Real timestamps, linear interpolation, and adjustable exponential motor smoothing, including four independent simulated motor signals and a simplified quad mixer.
-- Three-blade frequency family by default, motor harmonics, deterministic filtered aerodynamic noise, anti-alias taper, fades, and peak normalization.
-- The calibrated estimated RPM model is inspired by the original Python v0.1 flight test; the JavaScript port is not bit-identical. The calibrated 4S/4800KV reference remains 38,700 estimated loaded max RPM; the corrected Seeker trial preset is now 4000KV (32,250 estimated loaded max RPM). Custom profiles are preserved. Actual motor RPM is unknown.
-- Prop wash is an optional stylized recovery effect, on at 65% for new profiles (set to 0 to disable; existing profile values are preserved). A full-flight analysis finds recurring steady-throttle segments, estimates a reference automatically and marks likely recovery events. Throttle below the inferred reference builds descent potential, including gradual descents. The effect triggers on a rising recovery command above 122% of that reference, rather than on the throttle drop or a return to cruise. When evidence is limited it uses a conservative fallback. The optional v0.4 continuous path also integrates a bounded relative thrust-deficit history, sustained powered throttle, and recent roll/pitch activity as a maneuver uncertainty cue; it can generate weak flutter without a throttle increase. It is a heuristic, not a trained probability or actual velocity estimate. No hover-throttle or battery-weight input is required; no real vertical velocity, PID corrections, battery sag, measured RPM or airflow is reconstructed. Amber marks show unmodified predictions; teal and red markers show confirmed/rejected feedback on the raw log time axis.
-- The worker renders 48 kHz signed 16-bit PCM into chunks and prepares a WAV. Audio files are held in memory until downloaded/changed. Choose mono for older mobile devices and shorter durations if memory is limited. Maximum output 20 minutes; a 20-minute stereo WAV is ~230 MB.
-- Disarmed data fades to silence; gaps over 1 second are held briefly then silenced.
-
-## Files
-
-- `index.html`, `style.css`, `app.js`: interface, client state, profiles, downloads and playback.
-- `engine.js`: CSV parser, channel mapping, procedural synthesis, WAV encoding.
-- `worker.js`: asynchronous rendering.
-- `manifest.webmanifest`, `sw.js`, `icons/`: installation and offline shell.
-- `tests/engine.test.cjs`: Node tests, including optional real-log integration test.
-- `train_feedback.py`: offline candidate training and grouped validation, not needed by the web app.
-
-Run `node tests/engine.test.cjs` from this folder. Optionally pass your own 781-sample original Seeker test file as the first argument and a path to write the test WAV as the second to run the exact integration test.
-
-## Status
-
-v0.4 feedback release. The stable detector retains v0.3 behavior. In the 18 publicly available TII Race Against the Machine v3 piloted flights, the stable and experimental paths generated 42 and 45 scored events respectively; both matched 24/154 descent-recovery kinematic proxies (3/25 more axial proxies). These are **not confirmed wash events**, so the experimental path is opt-in and neither model is validated as a true wash detector. The new path adds weak events in the supplied Seeker flight but preserves the two original automatic catches. The steady-throttle path is motivated by the constant-speed wind-tunnel experiments of Veismann, Dougherty & Gharib (2023), [Effects of rotor separation on the axial descent performance of dual-rotor configurations](https://www.cambridge.org/core/journals/flow/article/effects-of-rotor-separation-on-the-axial-descent-performance-of-dualrotor-configurations/BE7FE0D2E732E777CBD43F8E65CA0692); the specific thresholds are exploratory, not fitted from that study. User feedback exports and the offline trainer are intended to improve future versions. Device testing, precise sound and Safari installation/download remain to be verified. Do not rely on browser storage as the only copy of your profiles.
+RotorSound is an early-stage project. Feedback from pilots flying different aircraft, batteries and maneuver styles is particularly valuable. The aim is convincing sound for video editing, not an exact acoustic or flight-dynamics reconstruction.
