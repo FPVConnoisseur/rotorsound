@@ -1,4 +1,4 @@
-# RotorSound v0.2
+# RotorSound v0.3
 
 A private-by-design static web app that turns **EdgeTX radio stick logs** into a synthesized FPV motor / propeller soundtrack. No server, account, analytics, audio samples, dependencies, or external requests are required. The public repository does not include anyone's actual flight data.
 
@@ -23,7 +23,7 @@ This folder is the complete website. No build tools or npm install needed.
 - In repository Settings > Pages, choose **Deploy from a branch**, branch `main`, folder `/ (root)`, then Save.
 - Once GitHub reports the deployment as ready, open the Pages URL shown in Settings. It usually follows `https://<username>.github.io/rotorsound/`.
 - On iPhone/iPad, open the app in Safari and use Share > Add to Home Screen. Load it once online before trying it offline. Profiles use localStorage; browser storage or home screen app data can be removed by the OS, so keep JSON backups.
-- When changing the app, increment the `CACHE` name in `sw.js` with each release so clients update the offline asset cache.
+- When changing the app, increment the `CACHE` name in `sw.js` and keep the version query strings for engine, app and worker scripts in sync across `index.html`, `app.js`, `worker.js`, and `sw.js` so clients update the offline asset cache.
 
 For private/local testing run a local web server from this folder, e.g. `python3 -m http.server 8000`. Open `http://localhost:8000/`. Opening the multi-file index directly from Files/Finder will not reliably allow the background worker.
 
@@ -32,7 +32,7 @@ For private/local testing run a local web server from this folder, e.g. `python3
 - Real timestamps, linear interpolation, and adjustable exponential motor smoothing, including four independent simulated motor signals and a simplified quad mixer.
 - Three-blade frequency family by default, motor harmonics, deterministic filtered aerodynamic noise, anti-alias taper, fades, and peak normalization.
 - The calibrated estimated RPM model is inspired by the original Python v0.1 flight test; the JavaScript port is not bit-identical. The 4S 4800KV 3x3 three-blade preset yields 38,700 estimated loaded max RPM; actual motor RPM is unknown.
-- Prop wash is an optional stylized recovery effect, on at 65% for new profiles (set to 0 to disable; existing profile values are preserved). A full-flight analysis finds recurring steady-throttle segments, estimates a reference automatically and marks likely recovery events. Low throttle builds descent potential, but the audible effect is triggered by a rising throttle recovery, not by the throttle drop. When evidence is limited it uses a conservative fallback. No hover-throttle or battery-weight input is required; no real vertical velocity, PID corrections, battery sag, measured RPM or airflow is reconstructed. The amber markers in the throttle graph are predictions, not measured events.
+- Prop wash is an optional stylized recovery effect, on at 65% for new profiles (set to 0 to disable; existing profile values are preserved). A full-flight analysis finds recurring steady-throttle segments, estimates a reference automatically and marks likely recovery events. Throttle below the inferred reference builds descent potential, including gradual descents. The effect triggers on a rising recovery command above 122% of that reference, rather than on the throttle drop or a return to cruise. When evidence is limited it uses a conservative fallback. No hover-throttle or battery-weight input is required; no real vertical velocity, PID corrections, battery sag, measured RPM or airflow is reconstructed. The amber markers in the throttle graph are predictions, not measured events.
 - The worker renders 48 kHz signed 16-bit PCM into chunks and prepares a WAV. Audio files are held in memory until downloaded/changed. Choose mono for older mobile devices and shorter durations if memory is limited. Maximum output 20 minutes; a 20-minute stereo WAV is ~230 MB.
 - Disarmed data fades to silence; gaps over 1 second are held briefly then silenced.
 
@@ -48,4 +48,4 @@ Run `node tests/engine.test.cjs` from this folder. Optionally pass your own 781-
 
 ## Status
 
-v0.2 prototype. The automatic reference and recovery detector have been tested against synthetic patterns and the supplied Seeker data; they have not yet been validated on an independent real flight. The JavaScript engine renders the actual supplied flight; the precise sound, mobile memory use, Safari installation/download and PWA behavior still need device testing after deployment. Do not rely on browser storage as the only copy of your profiles.
+v0.3 prototype. The automatic reference and recovery detector have been tested against synthetic patterns and the supplied Seeker data; the v0.3 recovery gate incorporates pilot feedback from the same supplied flight. It has not yet been validated on an independent real flight. The JavaScript engine renders the actual supplied flight; the precise sound, mobile memory use, Safari installation/download and PWA behavior still need device testing after deployment. Do not rely on browser storage as the only copy of your profiles.

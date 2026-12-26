@@ -244,7 +244,7 @@ $('render').addEventListener('click',()=>{
  let dur;try{dur=readDuration();R.renderPlan(data,p,dur);}catch(e){status('renderError',e.message,true);return;}
  invalidate();setBusy(true);$('renderStatus').hidden=false;$('progress').value=0;$('progressText').textContent='Synthesizing four motors…';$('progressPct').textContent='0%';const token=++renderToken;
  try{
-  worker=new Worker('./worker.js');
+  worker=new Worker('./worker.js?v=0.3.0');
   worker.onmessage=e=>{
    if(token!==renderToken)return;
    const msg=e.data;

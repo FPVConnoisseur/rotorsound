@@ -12,12 +12,12 @@
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
 <link rel="stylesheet" href="./style.css">
-<script src="./engine.js" defer></script><script src="./app.js" defer></script>
+<script src="./engine.js?v=0.3.0" defer></script><script src="./app.js?v=0.3.0" defer></script>
 </head>
 <body>
 <header class="topbar">
  <div class="brand"><div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span><i></i></div><div><h1>Rotor<span>Sound</span></h1><div class="tag">FPV FLIGHT AUDIO</div></div></div>
- <div class="version">v0.2 <span class="dot"></span><span id="onlineState">Local</span></div>
+ <div class="version">v0.3 <span class="dot"></span><span id="onlineState">Local</span></div>
 </header>
 <main class="shell">
  <section class="intro"><div><h2>Bring your flight to life.</h2><p>Create motor and propeller audio from radio stick logs.</p></div><button class="plain" id="helpBtn" aria-expanded="false">How to use <span aria-hidden="true">↗</span></button></section>
@@ -69,7 +69,7 @@
    <div class="rpm"><div><span>Estimated loaded max</span><strong id="rpmValue">38,700 <small>RPM</small></strong></div><div><span>Blade-pass frequency</span><strong id="bpf">1,935 <small>Hz</small></strong></div></div>
    <p class="hint">Estimated, not measured. Adjust RPM trim to match the sound of your drone.</p>
   </section>
-  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.2 engine</span></div><div id="soundSliders" class="sliders"></div><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><p class="hint">Prop wash is an approximation triggered on throttle recovery after low-throttle flight. The reference is inferred from the log. No actual RPM, gyro data or vertical velocity is measured.</p></details></section>
+  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.3 engine</span></div><div id="soundSliders" class="sliders"></div><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><p class="hint">Prop wash is an approximation triggered by a strong throttle recovery after below-reference flight. The reference is inferred from the log. No actual RPM, gyro data or vertical velocity is measured.</p></details></section>
  </aside>
  </div>
  <footer><span><span class="dot"></span> Processing happens on your device</span><span id="offlineStatus">Offline support available on HTTPS</span></footer>

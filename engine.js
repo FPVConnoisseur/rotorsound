@@ -172,7 +172,9 @@
   }
   // Recovery-triggered wash: low throttle merely establishes descent potential.
   // No sharp throttle drop is needed, and the effect starts ONLY on a rising
-  // recovery command after a meaningful period below the inferred reference.
+  // recovery command that exceeds the inferred reference by 22%, after
+  // accumulating descent potential below that reference. This includes shallow
+  // descents and rejects many low-throttle aerobatic returns to cruise.
   function analyzeFlight(data) {
     const trace=analysisTrace(data), est=inferReference(trace);
     const {rate,n,throttle,armed,motion}=trace, h=est.reference, dt=1/rate;
@@ -186,12 +188,12 @@
       quietIdle=th<.035&&motion[i]<.10?quietIdle+dt:0;
       if(quietIdle>=10){airborne=false;airEvidence=0;descent=0;lowTime=0;lastLow=-Infinity;catchActive=false;catchAge=0;level=0;}
       if(!airborne)continue;
-      const low=clamp((.82*h-th)/(.82*h),0,1);
+      const low=clamp((h-th)/h,0,1);
       if(low>.12){lowTime+=dt;lastLow=t;}
       else if(t-lastLow>1.1)lowTime=0;
       descent+=(low-descent)*(1-Math.exp(-dt/(low>.04?.72:.80)));
       const before=throttle[Math.max(0,i-Math.round(.20*rate))], rise=th-before;
-      if(!catchActive&&lowTime>=.28&&descent>.12&&th>=.60*h&&rise>=.12*h){
+      if(!catchActive&&lowTime>=.28&&descent>.12&&th>=1.22*h&&rise>=.12*h){
         catchActive=true;catchAge=0;lowTime=0;
       }
       if(catchActive){catchAge+=dt;if((th<h*.42&&rise<=0)||descent<.025||catchAge>3.5)catchActive=false;}

@@ -1,4 +1,4 @@
-importScripts('engine.js');
+importScripts('engine.js?v=0.3.0');
 self.onmessage=e=>{
   try{
     const {data,settings,duration}=e.data;
