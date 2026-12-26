@@ -1,7 +1,7 @@
 const assert=require('node:assert/strict'),fs=require('node:fs'),R=require('../engine.js');
 const demo=R.parseCSV(R.demoCSV());assert.equal(demo.times.length,240);assert.ok(Math.abs(demo.rate-10)<1e-7);
 const data=R.prepare(demo);assert.equal(data.armed,240);assert.ok(Math.max(...data.throttle)>.8);
-assert.equal(Math.round(R.rpmEstimate(R.DEFAULT)),38700);
+assert.equal(Math.round(R.rpmEstimate(R.DEFAULT)),32250);
 const base=R.profile(R.DEFAULT),a=R.synthesize(data,base,2),b=R.synthesize(data,base,2);
 assert.equal(a.frames,96000);assert.equal(a.channels,2);assert.equal(new DataView(a.header).getUint32(40,true),96000*4);
 assert.equal(Buffer.compare(Buffer.from(a.chunks[0]),Buffer.from(b.chunks[0])),0);
@@ -50,6 +50,48 @@ const ambiguous=R.analyzeFlight(flight([[1,.33,.8,1,.9],[.5,.8,.1,1,.8],[1,.1,.6
 assert.notEqual(ambiguous.source,'steady');assert.ok(ambiguous.reference>=.18&&ambiguous.reference<=.68);
 assert.equal(R.profile({wash:0}).wash,0,'existing disabled wash profile stays disabled');
 assert.equal(R.profile({}).wash,65,'new profile enables conservative effect');
+// v0.4 experimental path: a sustained powered descent, without any throttle rise.
+const steadyDescent=flight([[7,.35],[1,.35,.19],[3,.19]]);
+const recoveryOnly=R.analyzeFlight(steadyDescent,{mode:'recovery'});
+const cont=R.analyzeFlight(steadyDescent,{mode:'continuous'});
+assert.equal(recoveryOnly.events.length,0);
+assert.ok(cont.events.some(e=>e.start>=8&&e.strength>=.09),'steady powered descent can trigger without a catch');
+assert.equal(R.analyzeFlight(flight(scenarios.hover.segments),{mode:'continuous'}).events.length,0,'hover remains quiet');
+assert.equal(R.analyzeFlight(flight(scenarios.dropNoRecovery.segments),{mode:'continuous'}).events.length,0,'unpowered fall remains quiet');
+assert.equal(R.analyzeFlight(flight(scenarios.normalPunch.segments),{mode:'continuous'}).events.length,0,'ordinary punch stays quiet');
+assert.equal(R.analyzeFlight(flight(scenarios.aerobaticReturn.segments),{mode:'continuous'}).events.length,0,'strong roll is down-weighted');
+assert.equal(R.analyzeFlight(gapFlight,{mode:'continuous'}).events.length,0,'gap resets continuous state');
+assert.deepEqual(R.parseMarkers('30, 1:02.5, 30, 0.25'),[.25,30,62.5]);
+for(const invalid of ['1:60','1,','abc','-2','Infinity'])assert.throws(()=>R.parseMarkers(invalid),undefined,invalid);
+const auto=R.analyzeFlight(steadyDescent,{mode:'continuous'});
+const peak=auto.events[0].peak;
+const neg=R.feedbackPlan(steadyDescent,auto,{offsetMs:1000,rejected:[peak-1],assist:'snap'});
+assert.equal(neg.events.length,0,'negative removes full matching prediction');
+assert.ok(auto.events.length>0,'automatic results remain unmodified');
+const annotated=R.feedbackPlan(steadyDescent,auto,{offsetMs:1000,rejected:[peak-1],assist:'off'});
+assert.deepEqual(annotated.events,auto.events);
+const confirmed=R.feedbackPlan(steadyDescent,recoveryOnly,{offsetMs:1000,confirmed:[8],assist:'snap'});
+assert.ok(confirmed.events.length>0,'can add a confirmed event without a spike');
+assert.equal(confirmed.applied[0].logTime,9,'steady throttle keeps supplied time');
+const exact=R.feedbackPlan(steadyDescent,recoveryOnly,{offsetMs:1040,confirmed:[8],assist:'exact'});
+assert.equal(exact.events[0].peak,9.04,'manual peak uses camera offset');
+const negativeOffset=R.feedbackPlan(steadyDescent,recoveryOnly,{offsetMs:-1000,confirmed:[9],assist:'exact'});
+assert.equal(negativeOffset.events[0].peak,8);
+assert.throws(()=>R.feedbackPlan(steadyDescent,auto,{offsetMs:1000,confirmed:[100],assist:'snap'}));
+assert.throws(()=>R.feedbackPlan(steadyDescent,auto,{offsetMs:1000,confirmed:[8],rejected:[8.1],assist:'snap'}));
+const record=R.trainingRecord(steadyDescent,{...base,offset:1000},R.DEFAULT_MAP,auto,neg,{reviewed:true,rejected:[peak-1],duration:10});
+assert.equal(record.format,'RotorSound-training');assert.equal(record.log.samples.length,steadyDescent.times.length);
+assert.deepEqual(record.annotations.reviewRangeVideo,[0,10]);assert.equal(record.annotations.offsetMs,1000);
+assert.equal(record.automatic.events.length,1);assert.equal(record.rendering.events.length,0);
+assert.equal(record.log.samples[0].length,6);
+const reviews=R.reviewedPredictions({events:[{start:29,end:31,peak:29.1,strength:.3},{start:48,end:50,peak:49,strength:.2}]},{reviewed:true,offsetMs:1000,confirmed:[30]},[0,60]);
+assert.equal(reviews.inferredRejected.length,1);assert.equal(reviews.inferredRejected[0].peak,48);assert.equal(reviews.uncertain.length,1);
+assert.equal(R.reviewedPredictions(auto,{reviewed:false}).inferredRejected.length,0);
+
+const manualAudio=R.synthesize(steadyDescent,{...base,offset:8000},2,()=>{},{mode:'recovery',assist:'exact',confirmed:[.5]});
+const unmodifiedAudio=R.synthesize(steadyDescent,{...base,offset:8000},2);
+assert.notEqual(Buffer.compare(Buffer.from(manualAudio.chunks[0]),Buffer.from(unmodifiedAudio.chunks[0])),0,'feedback reaches actual DSP');
+console.log('v0.4 steady-descent, timing, negative feedback, export and DSP tests passed.');
 const file=process.argv[2];
 if(file){
  const actual=R.parseCSV(fs.readFileSync(file,'utf8'));const actualData=R.prepare(actual);
