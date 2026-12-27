@@ -11,6 +11,17 @@ const reversed=R.prepare(demo,{...R.autoMap(demo),armHigh:false});assert.equal(r
 assert.throws(()=>R.parseCSV('invalid\n1\n2'));
 assert.throws(()=>R.renderPlan(data,base,1201));
 const custom=R.parseCSV('Time,CH1(us),CH2(us),CH3(us),CH4(us),CH5(us)\n23:59:59.900,1500,1500,988,1500,2012\n00:00:00.000,1500,1500,2012,1500,2012\n00:00:00.100,1500,1500,988,1500,2012');assert.ok(Math.abs(custom.duration-.3)<1e-6);
+// All raw physical switch names have a zero pivot; calibrated output channels do not.
+assert.equal(R.DEFAULT.offset,0);
+assert.equal(R.profile({}).offset,0);
+assert.equal(R.profile({offset:1040}).offset,1040);
+for(const name of ['SA','SB','SC','SD','SE','SF','SG','SH','SI','sh']){
+ const raw=R.parseCSV('Time,CH1(us),CH2(us),CH3(us),CH4(us),'+name+'\n12:00:00.0,1500,1500,988,1500,-1024\n12:00:00.1,1500,1500,1200,1500,0\n12:00:00.2,1500,1500,1500,1500,1024');
+ const mapping={...R.autoMap(raw),arm:name};
+ assert.deepEqual(Array.from(R.prepare(raw,mapping).arm),[0,0,1],name+' high');
+ assert.deepEqual(Array.from(R.prepare(raw,{...mapping,armHigh:false}).arm),[1,0,0],name+' low');
+}
+assert.deepEqual(Array.from(R.prepare(custom).arm),[1,1,1]);
 // Simulated radio at 10 Hz: a stable reference, descent, then recovery.
 function flight(segments){
  let t=0;const times=[],throttle=[],roll=[],pitch=[],yaw=[],arm=[];
@@ -91,6 +102,22 @@ assert.equal(R.reviewedPredictions(auto,{reviewed:false}).inferredRejected.lengt
 const manualAudio=R.synthesize(steadyDescent,{...base,offset:8000},2,()=>{},{mode:'recovery',assist:'exact',confirmed:[.5]});
 const unmodifiedAudio=R.synthesize(steadyDescent,{...base,offset:8000},2);
 assert.notEqual(Buffer.compare(Buffer.from(manualAudio.chunks[0]),Buffer.from(unmodifiedAudio.chunks[0])),0,'feedback reaches actual DSP');
+// A/B texture is opt-in, reproducible and does not alter event timing.
+const abSettings={...base,offset:8000};
+const abOptions={mode:'recovery',assist:'exact',confirmed:[.5]};
+const classic=R.synthesize(steadyDescent,abSettings,2,()=>{},{...abOptions,flutter:'classic'});
+const irregular=R.synthesize(steadyDescent,abSettings,2,()=>{},{...abOptions,flutter:'irregular'});
+const irregular2=R.synthesize(steadyDescent,abSettings,2,()=>{},{...abOptions,flutter:'irregular'});
+assert.equal(Buffer.compare(Buffer.from(classic.chunks[0]),Buffer.from(manualAudio.chunks[0])),0);
+assert.notEqual(Buffer.compare(Buffer.from(classic.chunks[0]),Buffer.from(irregular.chunks[0])),0);
+assert.equal(Buffer.compare(Buffer.from(irregular.chunks[0]),Buffer.from(irregular2.chunks[0])),0);
+assert.equal(classic.frames,irregular.frames);
+assert.ok(irregular.peak<=.881&&irregular.peak>0);
+assert.deepEqual(R.analyzeFlight(steadyDescent,{flutter:'classic'}).events,R.analyzeFlight(steadyDescent,{flutter:'irregular'}).events);
+const dryClassic=R.synthesize(steadyDescent,{...abSettings,wash:0},.5,()=>{},{flutter:'classic'});
+const dryIrregular=R.synthesize(steadyDescent,{...abSettings,wash:0},.5,()=>{},{flutter:'irregular'});
+assert.equal(Buffer.compare(Buffer.from(dryClassic.chunks[0]),Buffer.from(dryIrregular.chunks[0])),0);
+assert.equal(record.engineVersion,'0.4.1');
 console.log('v0.4 steady-descent, timing, negative feedback, export and DSP tests passed.');
 const file=process.argv[2];
 if(file){
@@ -104,7 +131,7 @@ if(file){
  assert.ok(analysis.wash[Math.round((49.18+1.04)*analysis.rate)]<.03,'no wash at aerobatic return');
  assert.ok(analysis.wash[Math.round((25.43+1.04)*analysis.rate)]<.03,'no wash at throttle chop');
  console.log('Seeker automatic reference:',Math.round(analysis.reference*100)+'%; predicted video peaks:',analysis.events.map(x=>(x.peak-1.04).toFixed(2)).join(', '));
- const start=Date.now();const full=R.synthesize(actualData,{...base,wash:65},77.12705);console.log('Real Seeker flight:',actual.rate.toFixed(2)+' Hz',full.seconds.toFixed(3)+' sec',full.channels+' channels',full.peak.toFixed(3)+' peak','rendered in',Date.now()-start,'ms');
+ const start=Date.now();const full=R.synthesize(actualData,{...base,offset:1040,wash:65},77.12705);console.log('Real Seeker flight:',actual.rate.toFixed(2)+' Hz',full.seconds.toFixed(3)+' sec',full.channels+' channels',full.peak.toFixed(3)+' peak','rendered in',Date.now()-start,'ms');
  const args=[Buffer.from(full.header),...full.chunks.map(x=>Buffer.from(x))];if(process.argv[3])fs.writeFileSync(process.argv[3],Buffer.concat(args));
 }
 console.log('All engine tests passed.');
