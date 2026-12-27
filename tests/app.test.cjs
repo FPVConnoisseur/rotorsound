@@ -7,7 +7,7 @@ const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
 const script=fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');
 const nop=()=>{};
 function createApp(initial={},cameraResponse=null){
- const entries={},storage=new Map(Object.entries(initial).map(([k,v])=>[k,JSON.stringify(v)])),downloads=[],blobs=new Map();
+ const entries={},storage=new Map(Object.entries(initial).map(([k,v])=>[k,JSON.stringify(v)])),downloads=[],blobs=new Map(),cameraRequests=[];
  function el(tag,def={}){
   const x={tagName:tag,hidden:!!def.hidden,value:def.value||'',checked:false,textContent:'',children:[],style:{},dataset:{},events:{},attributes:{},classList:{toggle:nop,add:nop,remove:nop},clientWidth:350,clientHeight:120,
    append(...a){this.children.push(...a)},appendChild(a){this.append(a)},replaceChildren(...a){this.children=[...a]},setAttribute(k,v){this.attributes[k]=v},removeAttribute(k){delete this.attributes[k]},addEventListener(k,fn){this.events[k]=fn},click(){if(tag==='a')downloads.push({filename:this.download,url:this.href});return this.events.click?.({target:this,preventDefault:nop})},fire(k){return this.events[k]?.({target:this,preventDefault:nop})},showModal(){this.open=true},close(){this.open=false},focus:nop,pause:nop,load:nop,remove:nop};
@@ -22,11 +22,11 @@ function createApp(initial={},cameraResponse=null){
  class FakeWorker{
   constructor(url){this.isCamera=url.includes('camera-worker');}
   terminate(){}
-  postMessage(req){if(this.isCamera){setImmediate(()=>this.onmessage({data:cameraResponse||{type:'done',match:null,ignored:[{name:req.files[0].name,reason:'Motion mismatch'}]}}));return;}setImmediate(()=>{try{const res=R.synthesize(req.data,req.settings,req.duration,()=>{},req.options);this.onmessage({data:{type:'done',...res}})}catch(e){this.onmessage({data:{type:'error',message:e.message}})}})}
+  postMessage(req){if(this.isCamera){cameraRequests.push(req);setImmediate(()=>this.onmessage({data:cameraResponse||{type:'done',match:null,ignored:[{name:req.files[0].name,reason:'Motion mismatch'}]}}));return;}setImmediate(()=>{try{const res=R.synthesize(req.data,req.settings,req.duration,()=>{},req.options);this.onmessage({data:{type:'done',...res}})}catch(e){this.onmessage({data:{type:'error',message:e.message}})}})}
  }
  const context={window:{RotorSound:R,addEventListener:nop,devicePixelRatio:1},document:{getElementById:id=>entries[id],createElement:el,body:el('body')},navigator:{onLine:true},location:{protocol:'http:',hostname:'localhost'},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},Worker:FakeWorker,URL:{createObjectURL(b){const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:nop},Blob,File,console,setTimeout:()=>0,clearTimeout,Math,Number,JSON,Map,Set,Date};
  vm.createContext(context);vm.runInContext(script,context);
- return {entries,storage,context,downloads,blobs};
+ return {entries,storage,context,downloads,blobs,cameraRequests};
 }
 (async()=>{
  const app=createApp(),{entries:e,storage,context,downloads,blobs}=app;
@@ -80,11 +80,50 @@ function createApp(initial={},cameraResponse=null){
  await camApp.context.importFiles([radio,video]);await new Promise(r=>setTimeout(r,20));
  assert.equal(Number(ce.offset.value),1040);assert.match(ce.cameraMsg.textContent,/Camera matched/);assert.equal(camApp.context.readDuration(),22.95);
  assert.equal(JSON.parse(camApp.storage.get('rotorsound.cameraOffset.v1')),0,'automatic flight offset does not persist');
- ce.removeCamera.click();assert.equal(Number(ce.offset.value),0);assert.equal(ce.cameraMsg.hidden,true);
+ // Identical profile mappings must retain the existing match, without starting a worker again.
+ const waitCamera=()=>new Promise(setImmediate);
+ assert.equal(camApp.cameraRequests.length,1);
+ ce.profileSelect.value='generic';ce.profileSelect.fire('change');await waitCamera();
+ assert.equal(camApp.cameraRequests.length,1,'unchanged mapping does not rematch camera');
+ assert.equal(Number(ce.offset.value),1040);
+ ce.offset.value='1200';ce.offset.fire('change');
+ ce.profileSelect.value='seeker-trial';ce.profileSelect.fire('change');await waitCamera();
+ assert.equal(Number(ce.offset.value),1200,'manual correction survives profile switch');
+ assert.equal(camApp.cameraRequests.length,1);
+ assert.match(ce.cameraMsg.textContent,/manual offset active/);
+ assert.equal(ce.autoSync.hidden,false);
+ // A genuinely changed mapping revalidates the camera, but never overwrites the manual choice.
+ ce['map-roll'].value='CH2(us)';ce['map-roll'].fire('change');await waitCamera();
+ assert.equal(camApp.cameraRequests.length,2);
+ assert.equal(Number(ce.offset.value),1200,'manual correction survives changed mapping');
+ assert.match(ce.cameraMsg.textContent,/manual offset active/);
+ ce.profileSelect.value='generic';ce.profileSelect.fire('change');await waitCamera();
+ assert.equal(camApp.cameraRequests.length,3,'profile with a different mapping rematches camera');
+ assert.equal(Number(ce.offset.value),1200);
+ ce.resetMap.click();await waitCamera();
+ assert.equal(camApp.cameraRequests.length,3,'resetting to the same mapping does not rematch');
+ // Explicitly enabling automatic sync restores the suggestion and normal auto-rematching.
+ ce.autoSync.click();assert.equal(Number(ce.offset.value),1040);assert.equal(ce.autoSync.hidden,true);
+ ce['map-roll'].value='CH2(us)';ce['map-roll'].fire('change');await waitCamera();
+ assert.equal(camApp.cameraRequests.length,4);assert.equal(Number(ce.offset.value),1040);
+ // A user edit while the camera worker is pending must also take priority.
+ ce['map-roll'].value='CH1(us)';ce['map-roll'].fire('change');
+ ce.offset.value='1350';ce.offset.fire('change');await waitCamera();
+ assert.equal(Number(ce.offset.value),1350);
+ assert.equal(camApp.cameraRequests.length,5);
+ // Reinserting a camera on the same flight does not silently opt back into automatic sync.
+ ce.removeCamera.click();assert.equal(Number(ce.offset.value),1350);
+ await camApp.context.importFiles([video]);await waitCamera();
+ assert.equal(Number(ce.offset.value),1350);assert.match(ce.cameraMsg.textContent,/manual offset active/);
+ // Fresh flight resets the override (not the saved manual fallback).
+ await camApp.context.importFiles([radio,video]);await waitCamera();
+ assert.equal(Number(ce.offset.value),1040,'new flight starts in automatic sync mode');
+ assert.equal(ce.autoSync.hidden,true);
+ ce.removeCamera.click();assert.equal(Number(ce.offset.value),1350);assert.equal(ce.cameraMsg.hidden,true);
  await camApp.context.importFiles([radio,video]);await new Promise(r=>setTimeout(r,20));
- await camApp.context.importFiles([radio]);assert.equal(Number(ce.offset.value),0);assert.equal(ce.cameraMsg.hidden,true);
+ await camApp.context.importFiles([radio]);assert.equal(Number(ce.offset.value),1350);assert.equal(ce.cameraMsg.hidden,true);
  const wrong=createApp();await wrong.context.importFiles([radio,video]);await new Promise(r=>setTimeout(r,20));
  assert.match(wrong.entries.cameraMsg.textContent,/Camera not used/);assert.equal(wrong.entries.render.disabled,false);assert.equal(Number(wrong.entries.offset.value),0);
  await wrong.context.importFiles([radio,radio]);assert.match(wrong.entries.logMsg.textContent,/one radio CSV/);assert.equal(wrong.entries.render.disabled,false);
- console.log('App tests passed: defaults, migration, independent synchronization, profile persistence, duration reset, flutter selection, trainer JSON and WAV.');
+ console.log('App tests passed: defaults, migration, independent synchronization, profile persistence, duration reset, flutter selection, trainer JSON, WAV, manual camera override and rematch lifecycle.');
 })().catch(e=>{console.error(e);process.exitCode=1});
