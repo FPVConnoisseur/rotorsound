@@ -4,13 +4,13 @@
   const FS = 48000, MAX_SECONDS = 1200, TAU = 2 * Math.PI;
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
   const num=(v, fallback, lo, hi)=>Number.isFinite(Number(v))&&v!==''&&v!==null?clamp(Number(v),lo,hi):fallback;
-  const DEFAULT = Object.freeze({name:'Seeker 3 · trial',cells:4,chem:'lipo',kv:4000,diam:3,pitch:3,blades:3,idle:4200,rpmScale:100,motor:50,air:65,wash:65,response:35,mix:100,offset:1040,stereo:true});
+  const DEFAULT = Object.freeze({name:'Seeker 3 · trial',cells:4,chem:'lipo',kv:4000,diam:3,pitch:3,blades:3,idle:4200,rpmScale:100,motor:50,air:65,wash:65,response:35,mix:100,offset:0,stereo:true});
   const DEFAULT_MAP = Object.freeze({roll:'CH1(us)',pitch:'CH2(us)',throttle:'CH3(us)',yaw:'CH4(us)',arm:'CH5(us)',armHigh:true,low:988,mid:1500,high:2012});
   function profile(p={}) {
     return {name:String(p.name||DEFAULT.name).slice(0,80),cells:Math.round(num(p.cells,4,1,8)),chem:['lipo','lihv','liion'].includes(p.chem)?p.chem:'lipo',
       kv:Math.round(num(p.kv,DEFAULT.kv,300,35000)),diam:num(p.diam,3,1,10),pitch:num(p.pitch,3,.5,8),blades:Math.round(num(p.blades,3,2,6)),idle:Math.round(num(p.idle,4200,500,18000)),
       rpmScale:num(p.rpmScale,100,40,160),motor:num(p.motor,50,0,100),air:num(p.air,65,0,100),wash:num(p.wash,DEFAULT.wash,0,100),response:num(p.response,35,5,180),
-      mix:num(p.mix,100,0,200),offset:Math.round(num(p.offset,1040,-5000,5000)),stereo:p.stereo!==false};
+      mix:num(p.mix,100,0,200),offset:Math.round(num(p.offset,0,-5000,5000)),stereo:p.stereo!==false};
   }
   function rpmEstimate(p) {
     p=profile(p);
@@ -91,7 +91,11 @@
       let n=prev[k];
       if(k==='arm'){
         if(idx.arm<0)n=1;
-        else if(Number.isFinite(v)){const pivot=/^(SA|SB|SC|SD|SE)$/i.test(map.arm)?0:mid;n=map.armHigh!==false?+(v>pivot):+(v<pivot);}
+        else if(Number.isFinite(v)){
+          // Raw physical switch positions use a signed value, unlike channel outputs in µs.
+          const pivot=/^S[A-Z]$/i.test(map.arm)?0:mid;
+          n=map.armHigh!==false?+(v>pivot):+(v<pivot);
+        }
         else missing++;
         active+=n;
       }else if(Number.isFinite(v)){
@@ -350,14 +354,14 @@
     // CSV's calendar time, GPS, radio serial or unrelated telemetry.
     const range=[displayStart,Math.max(displayStart,displayEnd)];
     const review=reviewedPredictions(automatic,{...options,offsetMs:Math.round(start*1000)},range);
-    return {format:'RotorSound-training',version:1,engineVersion:'0.4.0',
+    return {format:'RotorSound-training',version:1,engineVersion:'0.4.1',
       source:options.demo?'synthetic-demo':'user-flight',profile:profile(settings),mapping:{...mapping},
       log:{duration:data.duration,sampleRate:data.rate,columns:['logSeconds','throttle','roll','pitch','yaw','armed'],
         samples:Array.from(data.times,(t,i)=>[t,data.throttle[i],data.roll[i],data.pitch[i],data.yaw[i],data.arm[i]>0?1:0])},
       annotations:{timebase:'video-seconds',offsetMs:Math.round(start*1000),reviewed:!!options.reviewed,
         reviewRangeVideo:range,confirmed:[...(options.confirmed||[])],rejected:[...(options.rejected||[])],inferredRejected:review.inferredRejected,uncertainPredictions:review.uncertain},
       automatic:{detector:automatic.detector,reference:automatic.reference,source:automatic.source,confidence:automatic.confidence,events:automatic.events},
-      rendering:{assist:feedback.assist,applied:feedback.applied,events:feedback.events}
+      rendering:{flutter:options.flutter==='irregular'?'irregular':'classic',assist:feedback.assist,applied:feedback.applied,events:feedback.events}
     };
   }
   function renderPlan(data,p,requestedDuration=0) {
@@ -381,9 +385,18 @@
     if(!data.armed)throw new Error('No armed samples in the selected mapping.');
     const {start,frames,channels}=plan, maxRPM=rpmEstimate(p), random=rng32();
     const powerAlpha=1-Math.exp(-1/(FS*p.response/1000)),envAlpha=1-Math.exp(-1/(FS*.025));
+    // A/B synthesis mode only: do not change the wash envelope or detector.
+    const irregular=options.flutter==='irregular', flutterRandom=rng32(671623);
+    const burstSmoothing=1-Math.exp(-1/(FS*.035));
+    const jitterSmoothing=1-Math.exp(-1/(FS*.012));
     const harmonics=[1,p.blades,2*p.blades,3*p.blades,4*p.blades,7,14];
     const weights=[.11,1,.43,.20,.10,.12,.06], mixer=[[1,1,-1],[-1,1,1],[-1,-1,-1],[1,-1,1]];
-    const motors=mixer.map((m,i)=>({m,power:0,phase:random()*TAU,phases:harmonics.map(()=>random()*TAU),hp:0,lp:0,speed:0,rough:0,washPhase:i*1.57,pan:i===0||i===3?-.35:.35}));
+    const motors=mixer.map((m,i)=>{
+      const pan=i===0||i===3?-.35:.35;
+      return {m,power:0,phase:random()*TAU,phases:harmonics.map(()=>random()*TAU),
+        hp:0,lp:0,rough:0,washPhase:i*1.57,panLeft:Math.sqrt((1-pan)/2),
+        panRight:Math.sqrt((1+pan)/2),jitter:0,burst:0,burstTarget:0,burstFrames:0,flutterHz:13+i*4};
+    });
     const airFactor=p.air/65,motorFactor=p.motor/50,mix=p.mix/100;
     const hpA=1-Math.exp(-TAU*450/FS),lpA=1-Math.exp(-TAU*8500/FS);
     const chunkFrames=FS*2, chunks=[];let peak=0,ptr=0,env=0;
@@ -421,7 +434,23 @@
             m.rough+=(random()*2-1-m.rough)*.003;
             const rough=p.wash/100*turbulence;
             m.washPhase=(m.washPhase+TAU*(13+i*4+m.rough*5)/FS)%TAU;
-            const flutter=.075*Math.sin(m.washPhase)+.14*m.rough;
+            let flutter=.075*Math.sin(m.washPhase)+.14*m.rough;
+            let ampMod=rough*.20*Math.sin(m.washPhase+.9),noiseBoost=3;
+            if(irregular&&rough>0){
+              // Independent, deterministic per-motor bursts at irregular intervals.
+              // Smooth changes so the experiment does not introduce clicks.
+              if(m.burstFrames--<=0){
+                m.burstTarget=.25+flutterRandom()*1.15;
+                m.burstFrames=Math.round(FS*(.035+flutterRandom()*.16));
+                m.flutterHz=8+i*3+flutterRandom()*18;
+              }
+              m.burst+=(m.burstTarget-m.burst)*burstSmoothing;
+              m.jitter+=(flutterRandom()*2-1-m.jitter)*jitterSmoothing;
+              m.washPhase=(m.washPhase+TAU*(m.flutterHz-(13+i*4+m.rough*5))/FS+TAU)%TAU;
+              flutter=m.burst*(.026*Math.sin(m.washPhase)+1.65*m.jitter);
+              ampMod=rough*m.burst*(.10*Math.sin(m.washPhase+.9)+3.2*m.jitter);
+              noiseBoost=3*m.burst;
+            }
             const rpm=(p.idle+(maxRPM-p.idle)*Math.pow(m.power,.72))*(1+(i-1.5)*.009+rough*flutter);
             const hz=rpm/60;m.phase=(m.phase+TAU*hz/FS)%TAU;
             let tone=0;
@@ -434,8 +463,8 @@
             const noise=(random()*2-1)*1.732;
             m.hp+=(noise-m.hp)*hpA; m.lp+=(noise-m.hp-m.lp)*lpA;
             const amp=.025+.24*Math.pow(m.power,.85);
-            const v=amp*(tone*(1+rough*.20*Math.sin(m.washPhase+.9))+.8*m.lp*(.25+m.power)*airFactor*(1+rough*3));
-            l+=v*Math.sqrt((1-m.pan)/2);rr+=v*Math.sqrt((1+m.pan)/2);
+            const v=amp*(tone*(1+ampMod)+.8*m.lp*(.25+m.power)*airFactor*(1+rough*noiseBoost));
+            l+=v*m.panLeft;rr+=v*m.panRight;
           }
         }
         const fade=Math.min(1,(ix+1)/(FS*.045),(frames-ix)/(FS*.045)),amp=env*fade;

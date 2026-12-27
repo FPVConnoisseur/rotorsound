@@ -1,6 +1,6 @@
 'use strict';
 const R=window.RotorSound,$=id=>document.getElementById(id);
-const STORAGE='rotorsound.profiles.v1',DRAFT='rotorsound.draft.v1';
+const STORAGE='rotorsound.profiles.v1',DRAFT='rotorsound.draft.v1',SYNC='rotorsound.cameraOffset.v1',FLUTTER='rotorsound.flutter.v1';
 const builtin={id:'seeker-trial',builtIn:true,settings:{...R.DEFAULT},mapping:{...R.DEFAULT_MAP}};
 const builtin2={id:'generic',builtIn:true,settings:{...R.DEFAULT,name:'Generic 5-inch · trial',cells:6,kv:1900,diam:5,pitch:4,blades:3,idle:2500,offset:0},mapping:{...R.DEFAULT_MAP}};
 const builtins=[builtin,builtin2];
@@ -21,15 +21,30 @@ function cleanMapping(v){
  }return out;
 }
 function uid(){return (globalThis.crypto?.randomUUID?.()||Date.now().toString(36)+Math.random().toString(36).slice(2));}
-function cleanSaved(s){return {id:typeof s.id==='string'?s.id.slice(0,100):uid(),settings:R.profile(s.settings||s),mapping:cleanMapping(s.mapping)};}
+// Camera alignment belongs to recording setup, not the aircraft profile.
+function droneSettings(settings){
+ const {offset,...drone}=R.profile(settings);
+ return drone;
+}
+function cleanSaved(s){return {id:typeof s.id==='string'?s.id.slice(0,100):uid(),settings:droneSettings(s.settings||s),mapping:cleanMapping(s.mapping)};}
 function getProfiles(){return [...builtins,...custom];}
 const saved=loadJSON(STORAGE);
 if(Array.isArray(saved))custom=saved.filter(s=>s&&typeof s==='object').slice(0,100).map(cleanSaved).filter(s=>!builtins.some(b=>b.id===s.id));
 const draft=loadJSON(DRAFT);
 if(draft&&draft.settings){currentId=getProfiles().some(x=>x.id===draft.id)?draft.id:builtin.id;dirty=!!draft.dirty;p=R.profile(!dirty&&builtins.some(x=>x.id===currentId)?builtins.find(x=>x.id===currentId).settings:draft.settings);map=cleanMapping(draft.mapping);}
+// Migrate the last used alignment from an older draft exactly once. New installs start at zero.
+const savedOffset=loadJSON(SYNC);
+const legacyOffset=draft?.settings?.offset;
+p=R.profile({...p,offset:typeof savedOffset==='number'?savedOffset:(typeof legacyOffset==='number'?legacyOffset:0)});
+if(typeof savedOffset!=='number'&&typeof legacyOffset==='number')saveJSON(SYNC,p.offset);
+let flutter=loadJSON(FLUTTER)==='irregular'?'irregular':'classic';
+$('washFlutter').value=flutter;
 let detector=loadJSON('rotorsound.detector.v1')==='continuous'?'continuous':'recovery';
 $('washDetector').value=detector;
-function persistDraft(){saveJSON(DRAFT,{id:currentId,settings:p,mapping:map,dirty});}
+function persistDraft(){
+ saveJSON(SYNC,p.offset);
+ saveJSON(DRAFT,{id:currentId,settings:droneSettings(p),mapping:map,dirty});
+}
 function status(id,text,err=false){const el=$(id);el.textContent=text||'';el.hidden=!text;el.classList.toggle('error',!!err);}
 function formatTime(s){if(!Number.isFinite(s))return '—';const mins=Math.floor(s/60);return mins+':'+String(Math.floor(s%60)).padStart(2,'0');}
 function formatExact(s){return formatTime(s)+' · '+s.toFixed(2)+'s';}
@@ -47,7 +62,7 @@ function invalidate(){
 }
 function settingChanged(key,value){
  if(key==='offset'&&p.offset!==value)$('reviewedWash').checked=false;
- p=R.profile({...p,[key]:value});dirty=true;persistDraft();profileOptions();syncSettings();invalidate();
+ p=R.profile({...p,[key]:value});if(key!=='offset')dirty=true;persistDraft();profileOptions();syncSettings();invalidate();
 }
 function makeSegments(id,values,key){
  const el=$(id);for(const [v,label] of values){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.value=String(v);b.addEventListener('click',()=>settingChanged(key,v));el.append(b);}
@@ -89,8 +104,8 @@ function syncSettings(){
 }
 function selectProfile(id){
  const item=getProfiles().find(x=>x.id===id);if(!item)return;
- if(p.offset!==item.settings.offset)$('reviewedWash').checked=false;
- currentId=id;p=R.profile(item.settings);map=cleanMapping(item.mapping);dirty=false;
+ $('reviewedWash').checked=false;
+ currentId=id;p=R.profile({...item.settings,offset:p.offset});map=cleanMapping(item.mapping);dirty=false;
  if(log){setMapControls(true);reprepare();}else invalidate();
  profileOptions();syncSettings();persistDraft();
  status('profileMsg','');
@@ -99,7 +114,7 @@ $('profileSelect').addEventListener('change',()=>selectProfile($('profileSelect'
 $('saveProfile').addEventListener('click',()=>{
  if(builtins.some(x=>x.id===currentId)){openName();return;}
  const item=custom.find(x=>x.id===currentId);if(!item)return;
- item.settings=R.profile({...p,name:item.settings.name});p=item.settings;item.mapping=cleanMapping(map);dirty=false;
+ item.settings=droneSettings({...p,name:item.settings.name});p=R.profile({...item.settings,offset:p.offset});item.mapping=cleanMapping(map);dirty=false;
  const ok=saveJSON(STORAGE,custom);persistDraft();profileOptions();status('profileMsg',ok?'Profile updated on this device.':'Profile updated for this session; browser storage is unavailable.',!ok);
 });
 function openName(){$('newName').value=p.name.replace(/ · trial$/,'');if(typeof $('nameDialog').showModal==='function')$('nameDialog').showModal();else $('nameDialog').setAttribute('open','');$('newName').focus();}
@@ -107,7 +122,7 @@ $('newProfile').addEventListener('click',openName);$('closeDialog').addEventList
 $('nameForm').addEventListener('submit',e=>{
  e.preventDefault();const name=$('newName').value.trim();if(!name)return;
  if(custom.length>=100){status('profileMsg','Profile limit reached. Delete or export older profiles.',true);$('nameDialog').close();return;}
- const item={id:uid(),settings:R.profile({...p,name}),mapping:cleanMapping(map)};custom.push(item);currentId=item.id;p=item.settings;dirty=false;
+ const item={id:uid(),settings:droneSettings({...p,name}),mapping:cleanMapping(map)};custom.push(item);currentId=item.id;p=R.profile({...item.settings,offset:p.offset});dirty=false;
  const ok=saveJSON(STORAGE,custom);persistDraft();profileOptions();$('nameDialog').close();status('profileMsg',ok?'Profile saved.':'Profile saved for this session only.',!ok);
 });
 $('deleteProfile').addEventListener('click',()=>{$('deleteDialog').returnValue='cancel';$('deleteDialog').showModal();});
@@ -121,7 +136,7 @@ $('resetSound').addEventListener('click',()=>{
 });
 function downloadBlob(blob,name){const u=URL.createObjectURL(blob),a=document.createElement('a');a.href=u;a.download=name;document.body.append(a);a.click();a.remove();setTimeout(()=>URL.revokeObjectURL(u),30000);}
 $('exportProfiles').addEventListener('click',()=>{
- const profiles=custom.length?custom:[{id:uid(),settings:p,mapping:map}];
+ const profiles=custom.length?custom:[{id:uid(),settings:droneSettings(p),mapping:map}];
  downloadBlob(new Blob([JSON.stringify({format:'RotorSound-profiles',version:1,profiles},null,2)],{type:'application/json'}),'RotorSound-profiles.json');
  status('profileMsg','Profile backup exported. Keep it in iCloud Drive to transfer between devices.');
 });
@@ -186,7 +201,7 @@ async function importFile(file){
 async function loadFlight(text,name,isDemo=false){
  try{
   const next=R.parseCSV(text);if(next.duration>3600)throw new Error('Logs longer than 1 hour are not supported.');
-  log=next;filename=name;demoFlight=isDemo;resetFeedback();$('fileName').textContent=name;$('fileDesc').textContent='EdgeTX flight log imported';
+  log=next;filename=name;demoFlight=isDemo;$('duration').value='';resetFeedback();$('fileName').textContent=name;$('fileDesc').textContent='EdgeTX flight log imported';
   $('metrics').hidden=false;$('logDuration').textContent=formatTime(log.duration);$('logRate').textContent=log.rate.toFixed(1)+' Hz';$('logSamples').textContent=log.times.length.toLocaleString();$('mappingDetails').hidden=false;
   setMapControls(true);reprepare();persistDraft();
  }catch(err){status('logMsg',err.message,true);$('flightState').textContent=log?'Previous log retained':'Import failed';}
@@ -215,7 +230,7 @@ function readFeedback(){
  const plan=R.renderPlan(data,p,readDuration());
  const confirmed=R.parseMarkers($('confirmedWash').value),rejected=R.parseMarkers($('rejectedWash').value);
  for(const t of [...confirmed,...rejected])if(t>plan.seconds)throw new Error('Timestamp '+t+'s is beyond the current output length.');
- return {mode:detector,assist:$('feedbackAssist').value,offsetMs:p.offset,confirmed,rejected,reviewed:$('reviewedWash').checked,duration:readDuration(),demo:demoFlight};
+ return {mode:detector,flutter,assist:$('feedbackAssist').value,offsetMs:p.offset,confirmed,rejected,reviewed:$('reviewedWash').checked,duration:readDuration(),demo:demoFlight};
 }
 function refreshFeedback(){
  appliedAnalysis=null;feedbackOptions=null;feedbackInvalid=false;
@@ -255,6 +270,11 @@ function refreshFeedback(){
   status('feedbackError','');$('exportTraining').disabled=false;
  }catch(e){feedbackInvalid=true;status('feedbackError',e.message,true);$('feedbackSummary').textContent='Correct feedback timestamps before rendering or exporting.';}
 }
+$('washFlutter').addEventListener('change',()=>{
+ flutter=$('washFlutter').value==='irregular'?'irregular':'classic';
+ saveJSON(FLUTTER,flutter);
+ invalidate();
+});
 $('washDetector').addEventListener('change',()=>{
  detector=$('washDetector').value;saveJSON('rotorsound.detector.v1',detector);
  if(data&&data.armed)flightAnalysis=R.analyzeFlight(data,{mode:detector});
@@ -319,7 +339,7 @@ $('render').addEventListener('click',()=>{
  let dur,opts;try{dur=readDuration();R.renderPlan(data,p,dur);opts=readFeedback();}catch(e){status('renderError',e.message,true);return;}
  invalidate();setBusy(true);$('renderStatus').hidden=false;$('progress').value=0;$('progressText').textContent='Synthesizing four motors…';$('progressPct').textContent='0%';const token=++renderToken;
  try{
-  worker=new Worker('./worker.js?v=0.4.0');
+  worker=new Worker('./worker.js?v=0.4.1');
   worker.onmessage=e=>{
    if(token!==renderToken)return;
    const msg=e.data;

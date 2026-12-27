@@ -6,7 +6,7 @@
 
 RotorSound is a free-to-access, mobile-friendly web app that converts EdgeTX radio stick logs into a synchronized audio track for your flight videos. It is designed for pilots whose onboard camera does not record usable audio, or who want a clean motor soundtrack to mix beneath music.
 
-**Current version: v0.4 (experimental).** No account, Blackbox recording or audio samples required. Flight logs are processed on your device, not uploaded to a server.
+**Current version: v0.4.1 (experimental).** No account, Blackbox recording or audio samples required. Flight logs are processed on your device, not uploaded to a server.
 
 ### Features
 
@@ -43,7 +43,7 @@ Camera recording and radio logging may start at different times, even when both 
 - **Positive offset:** trims time from the beginning of the synthesized audio; use when the audio response occurs too late in the video.
 - **Negative offset:** adds silence before the audio; use when the audio response occurs too early.
 
-For example, +500 ms trims half a second from the beginning of the audio. Camera delays vary; measure the offset for your own equipment rather than assuming one universal value. Set the target video duration in seconds to generate a matching length.
+For example, +500 ms trims half a second from the beginning of the audio. Camera delays vary; measure the offset for your own equipment rather than assuming one universal value. Set the target video duration in seconds to generate a matching length. A new flight clears that duration. Camera offset is remembered on this device independently of drone profiles; existing installations keep their last-used offset. New installations start at zero. An offset from an older imported aircraft profile is not automatically applied.
 
 ### Mobile and offline use
 
@@ -54,6 +54,8 @@ If rendering is slow or memory is limited, choose mono and shorter clips. Curren
 ## Prop wash and feedback
 
 The automatic prop wash effect adds irregular flutter to likely turbulent airflow events. It is optional, and can be reduced or disabled in Sound tuning. The default **Recovery** detector looks for recovery after inferred descent; **Continuous (experimental)** also considers sustained powered descent and maneuver history, including events without a throttle spike.
+
+In Sound tuning > Advanced settings, **Prop wash sound** offers Classic (the default) and Irregular bursts (experimental). Compare both on the same flight to evaluate the flutter texture; neither option changes detection or training labels.
 
 The detector cannot directly observe airflow, vertical velocity or gyro oscillations from stick inputs. Some real events may be missed, and an ordinary maneuver can be misidentified as prop wash. The experimental detector is opt-in because independent proxy testing has not yet demonstrated a meaningful improvement.
 
@@ -92,6 +94,7 @@ Open http://localhost:8000/ and run engine regression tests with:
 
 ```sh
 node tests/engine.test.cjs
+node tests/app.test.cjs
 ```
 
 - index.html, style.css, app.js — interface, profiles, playback and export.
@@ -119,6 +122,15 @@ The continuous detector is exploratory. In a test against public racing-flight k
 
 The public app is hosted on GitHub Pages. A self-hosted deployment can serve the repository root as static files over HTTPS. When updating application assets, increment the service worker cache version and synchronize script-version query strings across index.html, app.js, worker.js and sw.js.
 
+## v0.4.1 maintenance release
+
+- Corrected signed raw EdgeTX switch mapping for SF, SH and other S-letter switch columns. Choose the appropriate arm channel and polarity in Channel mapping.
+- New users start at zero camera offset; synchronization is independent of aircraft profiles.
+- Importing a flight resets the output length to Auto.
+- Added an opt-in irregular-burst flutter texture for A/B listening. Detection, flight mixer and response model are unchanged.
+- Added regression coverage and lightweight DSP optimizations.
+
 ## Project status
 
 RotorSound is an early-stage project. Feedback from pilots flying different aircraft, batteries and maneuver styles is particularly valuable. The aim is convincing sound for video editing, not an exact acoustic or flight-dynamics reconstruction.
+
