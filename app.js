@@ -8,6 +8,8 @@ let custom=[],currentId=builtin.id,p=R.profile(builtin.settings),map={...R.DEFAU
 let log=null,data=null,flightAnalysis=null,filename='',worker=null,busy=false,outputURL=null,outputBlob=null,outputName='',outputWave=null,renderToken=0;
 let storageWorks=true,dirty=false;
 let appliedAnalysis=null,feedbackOptions=null,feedbackInvalid=false,demoFlight=false;
+let cameraFiles=[],cameraMatch=null,cameraWorker=null,cameraToken=0,importToken=0,cameraBusy=false,autoOffset=false,manualOffset=0;
+let cameraIgnored=[];
 const controls={};
 function loadJSON(key){try{return JSON.parse(localStorage.getItem(key)||'null');}catch{return null;}}
 function saveJSON(key,value){try{localStorage.setItem(key,JSON.stringify(value));return true;}catch{storageWorks=false;$('savedLabel').textContent='Storage unavailable';return false;}}
@@ -37,12 +39,13 @@ const savedOffset=loadJSON(SYNC);
 const legacyOffset=draft?.settings?.offset;
 p=R.profile({...p,offset:typeof savedOffset==='number'?savedOffset:(typeof legacyOffset==='number'?legacyOffset:0)});
 if(typeof savedOffset!=='number'&&typeof legacyOffset==='number')saveJSON(SYNC,p.offset);
+manualOffset=p.offset;
 let flutter=loadJSON(FLUTTER)==='irregular'?'irregular':'classic';
 $('washFlutter').value=flutter;
 let detector=loadJSON('rotorsound.detector.v1')==='continuous'?'continuous':'recovery';
 $('washDetector').value=detector;
 function persistDraft(){
- saveJSON(SYNC,p.offset);
+ saveJSON(SYNC,manualOffset);
  saveJSON(DRAFT,{id:currentId,settings:droneSettings(p),mapping:map,dirty});
 }
 function status(id,text,err=false){const el=$(id);el.textContent=text||'';el.hidden=!text;el.classList.toggle('error',!!err);}
@@ -62,7 +65,7 @@ function invalidate(){
 }
 function settingChanged(key,value){
  if(key==='offset'&&p.offset!==value)$('reviewedWash').checked=false;
- p=R.profile({...p,[key]:value});if(key!=='offset')dirty=true;persistDraft();profileOptions();syncSettings();invalidate();
+ p=R.profile({...p,[key]:value});if(key==='offset'){manualOffset=p.offset;autoOffset=false;showCamera();}if(key!=='offset')dirty=true;persistDraft();profileOptions();syncSettings();invalidate();
 }
 function makeSegments(id,values,key){
  const el=$(id);for(const [v,label] of values){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.value=String(v);b.addEventListener('click',()=>settingChanged(key,v));el.append(b);}
@@ -175,7 +178,7 @@ function showWashStatus(){
  if(!flightAnalysis){el.textContent='Prop wash is estimated automatically from your flight log.';return;}
  const a=flightAnalysis;
  const count=a.events.length, source=a.source==='steady'?'estimated from steady flight':'conservative estimate';
- el.textContent='Auto reference: '+Math.round(a.reference*100)+'% throttle ('+source+'). '+count+' automatic '+(count===1?'event':'events')+(detector==='continuous'?' · Experimental, not trained':'')+(p.wash===0?' · Effect off.':'.');
+ el.textContent='Auto reference: '+Math.round(a.reference*100)+'% throttle ('+source+'). '+count+' automatic '+(count===1?'event':'events')+(cameraMatch?.ok?' · Camera-assisted ('+(a.cameraAssisted?.length||0)+' corroborated)':'')+(detector==='continuous'?' · Experimental, not trained':'')+(p.wash===0?' · Effect off.':'.');
 }
 function reprepare(){
  if(!log)return;
@@ -183,7 +186,7 @@ function reprepare(){
   data=R.prepare(log,map);flightAnalysis=data.armed?R.analyzeFlight(data,{mode:detector}):null;status('logMsg',data.warnings.join('\n'));$('mappingStatus').textContent=data.armed?'Mapped':'Check arm';
   $('flightState').textContent=data.armed?'Log loaded':'Check arm mapping';
  }catch(e){data=null;flightAnalysis=null;status('logMsg',e.message,true);$('mappingStatus').textContent='Check mapping';}
- invalidate();
+ if(cameraFiles.length){startCameraMatch();}else invalidate();
 }
 for(const k of ['roll','pitch','throttle','yaw','arm','armHigh','low','mid','high']){
  $('map-'+k).addEventListener('change',()=>{
@@ -191,26 +194,67 @@ for(const k of ['roll','pitch','throttle','yaw','arm','armHigh','low','mid','hig
  });
 }
 $('resetMap').addEventListener('click',()=>{map=R.autoMap(log);setMapControls(false);dirty=true;persistDraft();profileOptions();reprepare();});
-async function importFile(file){
- if(!file)return;
- try{
-  if(file.size>40*1024*1024)throw new Error('CSV is larger than 40 MB. Export a shorter log.');
-  await loadFlight(await file.text(),file.name);
- }catch(e){status('logMsg',e.message,true);}
+function cameraStatus(message='',error=false){status('cameraMsg',message,error);}
+function showCamera(){
+ $('removeCamera').hidden=!cameraFiles.length&&!cameraMatch;
+ $('duration').placeholder=cameraMatch?'Auto · '+cameraMatch.camera.duration.toFixed(2)+'s':'Auto';
+ $('autoSync').hidden=!cameraMatch||autoOffset;
+ if(cameraBusy)return;
+ if(cameraMatch){const m=cameraMatch,number=m.offsetMs>=0?'+'+m.offsetMs:String(m.offsetMs);
+  cameraStatus('Camera matched · '+number+' ms'+(autoOffset?' auto sync':' suggested sync (manual offset active)')+' · '+m.camera.duration.toFixed(2)+'s. '+(cameraIgnored.length?cameraIgnored.length+' other file(s) not used.':''));
+  $('cameraFilesInfo').textContent=m.name+(cameraIgnored.length?' · '+cameraIgnored.map(x=>x.name+': '+x.reason).join(' · '):'');
+ }else if(cameraFiles.length){cameraStatus('Camera not used. '+(cameraIgnored[0]?.reason||'No reliable motion match. Using the radio log only.'),true);$('cameraFilesInfo').textContent=cameraIgnored.map(x=>x.name+': '+x.reason).join(' · ');}
+ else{cameraStatus('');$('cameraFilesInfo').textContent='';}
 }
+function stopCameraMatch(){cameraToken++;if(cameraWorker){cameraWorker.terminate();cameraWorker=null;}cameraBusy=false;}
+function clearCamera(restore=true){stopCameraMatch();cameraFiles=[];cameraMatch=null;cameraIgnored=[];if(restore&&autoOffset){p=R.profile({...p,offset:manualOffset});syncSettings();}autoOffset=false;showCamera();}
+function useAutoOffset(){if(!cameraMatch)return;autoOffset=true;if(p.offset!==cameraMatch.offsetMs)$('reviewedWash').checked=false;p=R.profile({...p,offset:cameraMatch.offsetMs});syncSettings();showCamera();}
+$('autoSync').addEventListener('click',()=>{useAutoOffset();invalidate();});
+$('removeCamera').addEventListener('click',()=>{clearCamera();if(data?.armed)flightAnalysis=R.analyzeFlight(data,{mode:detector});$('reviewedWash').checked=false;invalidate();});
+function startCameraMatch(){
+ stopCameraMatch();cameraMatch=null;cameraIgnored=[];if(data?.armed)flightAnalysis=R.analyzeFlight(data,{mode:detector});if(autoOffset){p=R.profile({...p,offset:manualOffset});autoOffset=false;syncSettings();}
+ if(!cameraFiles.length||!data?.armed||demoFlight){cameraIgnored=cameraFiles.map(f=>({name:f.name,reason:'Import a real, armed radio flight log first.'}));showCamera();invalidate();return;}
+ cameraBusy=true;const token=++cameraToken;showCamera();cameraStatus('Reading camera motion locally…');$('cameraFilesInfo').textContent='Checking flight duration and maneuvers.';invalidate();
+ try{cameraWorker=new Worker('./camera-worker.js?v=0.5.0');
+  cameraWorker.onmessage=e=>{if(token!==cameraToken)return;const msg=e.data;
+   if(msg.type==='progress'){cameraStatus('Checking camera motion… '+Math.round(msg.progress*100)+'%');return;}
+   if(msg.type!=='done')return;stopCameraMatch();cameraMatch=msg.match;cameraIgnored=msg.ignored||[];
+   if(cameraMatch){useAutoOffset();flightAnalysis=R.analyzeFlight(data,{mode:detector,cameraMatch});}else flightAnalysis=R.analyzeFlight(data,{mode:detector});
+   $('reviewedWash').checked=false;showCamera();invalidate();
+  };
+  cameraWorker.onerror=()=>{if(token!==cameraToken)return;stopCameraMatch();cameraIgnored=[{name:'Camera',reason:'Motion analysis could not run in this browser.'}];showCamera();invalidate();};
+  cameraWorker.postMessage({files:cameraFiles,data});
+ }catch(e){stopCameraMatch();cameraIgnored=[{name:'Camera',reason:'Camera analysis is unavailable. Radio-only mode still works.'}];showCamera();invalidate();}
+}
+async function importFiles(files){
+ const chosen=Array.from(files||[]);if(!chosen.length)return;const token=++importToken;
+ const csv=chosen.filter(f=>/\.csv$/i.test(f.name)),cameras=chosen.filter(f=>/\.(mp4|lrf|mov)$/i.test(f.name));
+ if(csv.length>1){status('logMsg','Select one radio CSV per flight, plus its optional camera file(s). No files were changed.',true);return;}
+ if(cameras.length>6){status('logMsg','Select up to six camera files from the same flight. No files were changed.',true);return;}
+ if(chosen.length!==csv.length+cameras.length){status('logMsg','Select an EdgeTX CSV and optional original DJI MP4/LRF. Other file types are not supported.',true);return;}
+ if(csv.length){const file=csv[0];try{
+   if(file.size>40*1024*1024)throw new Error('CSV is larger than 40 MB. Export a shorter log.');
+   const text=await file.text();if(token!==importToken)return;
+   const pending=!log&&!cameras.length?cameraFiles:[];const success=await loadFlight(text,file.name,false);if(!success||token!==importToken)return;
+   if(pending.length){cameraFiles=pending;startCameraMatch();}
+  }catch(e){status('logMsg',e.message,true);return;}
+ }
+ if(cameras.length){cameraFiles=cameras;startCameraMatch();}
+}
+// Existing radio-only workflow remains unchanged, including a failed import retaining the last valid flight.
 async function loadFlight(text,name,isDemo=false){
  try{
   const next=R.parseCSV(text);if(next.duration>3600)throw new Error('Logs longer than 1 hour are not supported.');
-  log=next;filename=name;demoFlight=isDemo;$('duration').value='';resetFeedback();$('fileName').textContent=name;$('fileDesc').textContent='EdgeTX flight log imported';
+  clearCamera();log=next;filename=name;demoFlight=isDemo;$('duration').value='';resetFeedback();$('fileName').textContent=name;$('fileDesc').textContent='EdgeTX flight log imported · optional camera files welcome';
   $('metrics').hidden=false;$('logDuration').textContent=formatTime(log.duration);$('logRate').textContent=log.rate.toFixed(1)+' Hz';$('logSamples').textContent=log.times.length.toLocaleString();$('mappingDetails').hidden=false;
-  setMapControls(true);reprepare();persistDraft();
- }catch(err){status('logMsg',err.message,true);$('flightState').textContent=log?'Previous log retained':'Import failed';}
+  setMapControls(true);reprepare();persistDraft();return true;
+ }catch(err){status('logMsg',err.message,true);$('flightState').textContent=log?'Previous log retained':'Import failed';return false;}
 }
-$('fileInput').addEventListener('change',e=>{const f=e.target.files[0];e.target.value='';importFile(f);});
-$('demoBtn').addEventListener('click',()=>loadFlight(R.demoCSV(),'Demo flight.csv',true));
+$('fileInput').addEventListener('change',e=>{const chosen=Array.from(e.target.files);e.target.value='';importFiles(chosen);});
+$('demoBtn').addEventListener('click',()=>{importToken++;loadFlight(R.demoCSV(),'Demo flight.csv',true);});
 for(const name of ['dragover','dragenter'])$('dropZone').addEventListener(name,e=>{e.preventDefault();$('dropZone').classList.add('drag');});
 for(const name of ['dragleave','drop'])$('dropZone').addEventListener(name,e=>{e.preventDefault();$('dropZone').classList.remove('drag');});
-$('dropZone').addEventListener('drop',e=>importFile(e.dataTransfer.files[0]));
+$('dropZone').addEventListener('drop',e=>importFiles(e.dataTransfer.files));
 $('offsetRange').addEventListener('input',()=>settingChanged('offset',Number($('offsetRange').value)));
 $('offset').addEventListener('change',()=>settingChanged('offset',Number($('offset').value)));
 $('offsetMinus').addEventListener('click',()=>settingChanged('offset',p.offset-10));
@@ -221,7 +265,7 @@ $('stereo').addEventListener('change',()=>settingChanged('stereo',$('stereo').va
 $('duration').addEventListener('input',()=>{$('reviewedWash').checked=false;invalidate();});
 function readDuration(){
  const val=$('duration').value;
- if(val==='')return 0;const n=Number(val);if(!Number.isFinite(n)||n<=0||n>R.MAX_SECONDS)throw new Error('Enter an output length between 0.01 and 1200 seconds, or leave blank for auto.');return n;
+ if(val==='')return cameraMatch?.camera.duration||0;const n=Number(val);if(!Number.isFinite(n)||n<=0||n>R.MAX_SECONDS)throw new Error('Enter an output length between 0.01 and 1200 seconds, or leave blank for auto.');return n;
 }
 function resetFeedback(){
  $('confirmedWash').value='';$('rejectedWash').value='';$('reviewedWash').checked=false;status('trainingMsg','');$('predictionDetails').open=false;
@@ -230,7 +274,7 @@ function readFeedback(){
  const plan=R.renderPlan(data,p,readDuration());
  const confirmed=R.parseMarkers($('confirmedWash').value),rejected=R.parseMarkers($('rejectedWash').value);
  for(const t of [...confirmed,...rejected])if(t>plan.seconds)throw new Error('Timestamp '+t+'s is beyond the current output length.');
- return {mode:detector,flutter,assist:$('feedbackAssist').value,offsetMs:p.offset,confirmed,rejected,reviewed:$('reviewedWash').checked,duration:readDuration(),demo:demoFlight};
+ return {mode:detector,flutter,assist:$('feedbackAssist').value,offsetMs:p.offset,confirmed,rejected,reviewed:$('reviewedWash').checked,duration:readDuration(),demo:demoFlight,cameraMatch};
 }
 function refreshFeedback(){
  appliedAnalysis=null;feedbackOptions=null;feedbackInvalid=false;
@@ -267,7 +311,7 @@ function refreshFeedback(){
    const review=R.reviewedPredictions(flightAnalysis,feedbackOptions,range);
    $('feedbackSummary').textContent+=' · '+review.inferredRejected.length+' unlisted predictions marked negative for training';
   }
-  status('feedbackError','');$('exportTraining').disabled=false;
+  status('feedbackError','');$('exportTraining').disabled=cameraBusy;
  }catch(e){feedbackInvalid=true;status('feedbackError',e.message,true);$('feedbackSummary').textContent='Correct feedback timestamps before rendering or exporting.';}
 }
 $('washFlutter').addEventListener('change',()=>{
@@ -277,13 +321,13 @@ $('washFlutter').addEventListener('change',()=>{
 });
 $('washDetector').addEventListener('change',()=>{
  detector=$('washDetector').value;saveJSON('rotorsound.detector.v1',detector);
- if(data&&data.armed)flightAnalysis=R.analyzeFlight(data,{mode:detector});
+ if(data&&data.armed)flightAnalysis=R.analyzeFlight(data,{mode:detector,cameraMatch});
  invalidate();
 });
 for(const id of ['confirmedWash','rejectedWash','feedbackAssist'])$(id).addEventListener(id==='feedbackAssist'?'change':'input',()=>{status('trainingMsg','');invalidate();});
 $('reviewedWash').addEventListener('change',()=>{status('trainingMsg','');refreshFeedback();});
 $('exportTraining').addEventListener('click',()=>{
- if(!data||!flightAnalysis||feedbackInvalid)return;
+ if(!data||!flightAnalysis||feedbackInvalid||cameraBusy)return;
  try{
   const opts=readFeedback(),applied=R.feedbackPlan(data,flightAnalysis,opts);
   const record=R.trainingRecord(data,p,map,flightAnalysis,applied,opts);
@@ -293,7 +337,7 @@ $('exportTraining').addEventListener('click',()=>{
  }catch(e){status('trainingMsg',e.message,true);}
 });
 function estimate(){
- $('render').disabled=busy||!data||!data.armed||feedbackInvalid;
+ $('render').disabled=busy||cameraBusy||!data||!data.armed||feedbackInvalid;
  if(!data){$('estimate').textContent='Select a flight first.';return;}
  try{const plan=R.renderPlan(data,p,readDuration());const mb=44+plan.frames*plan.channels*2;
   $('estimate').textContent=formatExact(plan.seconds)+' · '+(mb/1e6).toFixed(1)+' MB WAV'+(plan.seconds>300?' · Long render; keep app open.':'');
@@ -331,15 +375,15 @@ function draw(){
  if(p.offset>0){const x=Math.min(w,p.offset/1000/data.duration*w);ctx.fillStyle='#ffffff20';ctx.fillRect(0,0,x,h);ctx.strokeStyle='#edf8d2';ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
 }
 window.addEventListener('resize',draw);
-function setBusy(v){busy=v;$('cancel').hidden=!v;$('render').disabled=v||!data||!data.armed||feedbackInvalid;$('render').textContent=v?'Rendering…':'✳ Generate audio';}
+function setBusy(v){busy=v;$('cancel').hidden=!v;$('render').disabled=v||cameraBusy||!data||!data.armed||feedbackInvalid;$('render').textContent=v?'Rendering…':'✳ Generate audio';}
 function cancelRender(show=true){renderToken++;if(worker){worker.terminate();worker=null;}setBusy(false);$('renderStatus').hidden=true;if(show)status('renderError','Render cancelled.');estimate();}
 $('cancel').addEventListener('click',()=>cancelRender());
 $('render').addEventListener('click',()=>{
- if(!data||busy||feedbackInvalid)return;
+ if(!data||busy||cameraBusy||feedbackInvalid)return;
  let dur,opts;try{dur=readDuration();R.renderPlan(data,p,dur);opts=readFeedback();}catch(e){status('renderError',e.message,true);return;}
  invalidate();setBusy(true);$('renderStatus').hidden=false;$('progress').value=0;$('progressText').textContent='Synthesizing four motors…';$('progressPct').textContent='0%';const token=++renderToken;
  try{
-  worker=new Worker('./worker.js?v=0.4.1');
+  worker=new Worker('./worker.js?v=0.5.0');
   worker.onmessage=e=>{
    if(token!==renderToken)return;
    const msg=e.data;

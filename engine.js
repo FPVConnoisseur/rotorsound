@@ -224,7 +224,7 @@
   // without a throttle increase. Accumulate a leaky thrust-deficit history and
   // a separate uncertainty penalty for recent roll/pitch commands (not attitude).
   // Keep the recovery path, but add a bounded, weaker sustained-descent path.
-  function analyzeFlight(data,options={}) {
+  function analyzeStickFlight(data,options={}) {
     const trace=analysisTrace(data),est=inferReference(trace);
     const legacy=analyzeRecovery(trace,est);
     if(options.mode!=='continuous')return legacy;
@@ -256,6 +256,58 @@
       wash[i]=Math.max(continuous[i],legacy.wash[i]);
     }
     return {...est,rate,wash,events:findWashEvents(wash,rate),detector:'continuous-v0.4-experimental'};
+  }
+  // Camera motion is corroboration, not an independent trigger or a measured
+  // acoustic intensity. A validated match may modestly shift/reweight an EXISTING
+  // stick candidate; missing, noisy or inconclusive motion preserves the baseline.
+  function cameraAssist(data,base,match) {
+    const c=match?.camera,off=Number(match?.offsetMs)/1000;
+    if(!match?.ok||!c||!Number.isFinite(off)||Math.abs(off)>5||match.score<.58||!c.jitter||!c.motion||!c.texture||!c.usable||c.rate!==50||c.coverage<.85||c.jitter.length!==c.motion.length||c.jitter.length!==c.usable.length||c.texture.length!==c.jitter.length)return base;
+    const trace=analysisTrace(data),rate=base.rate,n=base.wash.length;
+    const evidence=new Float32Array(n),texture=new Float32Array(n),valid=new Uint8Array(n),quiet=[];
+    for(let i=0;i<n;i++){
+      const k=Math.round((i/rate-off)*c.rate);if(k<0||k>=c.jitter.length||!c.usable[k]||!trace.armed[i]||!Number.isFinite(c.jitter[k]+c.motion[k]+c.texture[k]))continue;
+      // Strong commanded acro rotation is not a prop-wash signature. Do not
+      // use it as positive evidence, even if gyro-derived noise is high.
+      const gate=clamp((.65-trace.motion[i])/.25,0,1)*clamp((250-c.motion[k])/100,0,1);
+      valid[i]=gate>.5?1:0;evidence[i]=c.jitter[k]*gate;texture[i]=c.texture[k]*gate;
+      if(valid[i]&&trace.motion[i]<.15&&c.motion[k]<70&&base.wash[i]<.055&&trace.throttle[i]>.15&&trace.throttle[i]<.8)quiet.push(evidence[i]);
+    }
+    // Conservative engineering starting points, NOT fitted thresholds. Use a
+    // flight-specific noise floor and require a persistent corroborating burst.
+    const floor=Math.max(6,2.8*quantile(quiet,.5)),wash=Float32Array.from(base.wash),changed=new Uint8Array(n),overlay=new Float32Array(n),assisted=[];
+    for(const event of base.events){
+      const a=Math.max(0,Math.floor((event.start-.35)*rate)),b=Math.min(n-1,Math.ceil((event.end+.25)*rate));let peak=-1;
+      for(let i=a;i<=b;i++)if(valid[i]&&texture[i]>=floor*.6&&(peak<0||evidence[i]>evidence[peak]))peak=i;
+      if(peak<0||evidence[peak]<floor)continue;
+      let left=peak,right=peak;const level=Math.max(floor,evidence[peak]*.50);
+      while(left>a&&valid[left-1]&&evidence[left-1]>=level&&texture[left-1]>=floor*.6)left--;
+      while(right<b&&valid[right+1]&&evidence[right+1]>=level&&texture[right+1]>=floor*.6)right++;
+      if((right-left+1)/rate<.20)continue;
+      const shift=clamp(peak/rate-event.peak,-.35,.35),strength=event.strength;
+      const support=clamp((evidence[peak]-floor)/(evidence[peak]+floor),0,1);
+      // Boost a weak but corroborated catch gently, bounded by 2x, with no
+      // calibrated claim about acoustic amplitude. Strong catches stay strong.
+      const gain=Math.max(1,Math.min(2,(.12+.32*support)/Math.max(.09,strength)));
+      const first=Math.max(0,Math.floor((event.start-.36)*rate)),last=Math.min(n-1,Math.ceil((event.end+.36)*rate));
+      const src=i=>i>=Math.ceil(event.start*rate-1e-6)&&i<=Math.floor(event.end*rate+1e-6)?base.wash[i]:0;
+      for(let i=first;i<=last;i++){
+        if(!trace.armed[i])continue;
+        const x=i-shift*rate,k=Math.floor(x),f=x-k;
+        const orig=src(i),moved=src(k)*(1-f)+src(k+1)*f;
+        if(orig===0&&moved===0)continue;
+        const local=valid[i]?clamp(evidence[i]/Math.max(floor,evidence[peak]),0,1):0;
+        const refined=.25*orig+.75*moved*gain*(.70+.30*local);
+        changed[i]=1;overlay[i]=Math.max(overlay[i],clamp(refined,0,1));
+      }
+      assisted.push({originalPeak:event.peak,cameraPeak:peak/rate,shift,observedRate:evidence[peak],gain,noiseFloor:floor});
+    }
+    for(let i=0;i<n;i++)if(changed[i])wash[i]=overlay[i];
+    return {...base,wash,events:findWashEvents(wash,rate),detector:base.detector+'+camera-experimental',stickOnlyEvents:base.events,cameraAssisted:assisted};
+  }
+  function analyzeFlight(data,options={}) {
+    const base=analyzeStickFlight(data,options);
+    return options.cameraMatch?cameraAssist(data,base,options.cameraMatch):base;
   }
   // User marks video-relative times. Accept seconds or m:ss(.sss) and reject
   // ambiguous or out-of-range values rather than silently clipping them.
@@ -354,13 +406,14 @@
     // CSV's calendar time, GPS, radio serial or unrelated telemetry.
     const range=[displayStart,Math.max(displayStart,displayEnd)];
     const review=reviewedPredictions(automatic,{...options,offsetMs:Math.round(start*1000)},range);
-    return {format:'RotorSound-training',version:1,engineVersion:'0.4.1',
+    return {format:'RotorSound-training',version:1,engineVersion:'0.5.0',
       source:options.demo?'synthetic-demo':'user-flight',profile:profile(settings),mapping:{...mapping},
       log:{duration:data.duration,sampleRate:data.rate,columns:['logSeconds','throttle','roll','pitch','yaw','armed'],
         samples:Array.from(data.times,(t,i)=>[t,data.throttle[i],data.roll[i],data.pitch[i],data.yaw[i],data.arm[i]>0?1:0])},
       annotations:{timebase:'video-seconds',offsetMs:Math.round(start*1000),reviewed:!!options.reviewed,
         reviewRangeVideo:range,confirmed:[...(options.confirmed||[])],rejected:[...(options.rejected||[])],inferredRejected:review.inferredRejected,uncertainPredictions:review.uncertain},
-      automatic:{detector:automatic.detector,reference:automatic.reference,source:automatic.source,confidence:automatic.confidence,events:automatic.events},
+      automatic:{detector:automatic.detector,reference:automatic.reference,source:automatic.source,confidence:automatic.confidence,events:automatic.events,...(automatic.stickOnlyEvents?{stickOnlyEvents:automatic.stickOnlyEvents,cameraAssisted:automatic.cameraAssisted}:{})},
+      ...(options.cameraMatch?.ok?{camera:{model:options.cameraMatch.camera.model,offsetMs:options.cameraMatch.offsetMs,score:options.cameraMatch.score,duration:options.cameraMatch.camera.duration,rate:10,columns:['videoSeconds','oscillationDegPerSec','rotationDegPerSec','usable'],samples:Array.from({length:Math.floor(options.cameraMatch.camera.jitter.length/5)},(_,i)=>[i/10,options.cameraMatch.camera.jitter[i*5],options.cameraMatch.camera.motion[i*5],options.cameraMatch.camera.usable[i*5]])}}:{}),
       rendering:{flutter:options.flutter==='irregular'?'irregular':'classic',assist:feedback.assist,applied:feedback.applied,events:feedback.events}
     };
   }
@@ -497,6 +550,6 @@
       s+='2026-01-01,'+stamp+','+[Math.round(1500+r*512),Math.round(1500+q*512),Math.round(988+th*1024),Math.round(1500+y*512),2012].join(',')+'\n';
     }return s;
   }
-  const api={FS,MAX_SECONDS,DEFAULT,DEFAULT_MAP,profile,rpmEstimate,parseCSV,autoMap,prepare,analyzeFlight,parseMarkers,feedbackPlan,reviewedPredictions,trainingRecord,renderPlan,synthesize,wavHeader,demoCSV};
+  const api={FS,MAX_SECONDS,DEFAULT,DEFAULT_MAP,profile,rpmEstimate,parseCSV,autoMap,prepare,analyzeFlight,cameraAssist,parseMarkers,feedbackPlan,reviewedPredictions,trainingRecord,renderPlan,synthesize,wavHeader,demoCSV};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.RotorSound=api;
 })(typeof self!=='undefined'?self:globalThis);

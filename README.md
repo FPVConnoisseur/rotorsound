@@ -6,7 +6,7 @@
 
 RotorSound is a free-to-access, mobile-friendly web app that converts EdgeTX radio stick logs into a synchronized audio track for your flight videos. It is designed for pilots whose onboard camera does not record usable audio, or who want a clean motor soundtrack to mix beneath music.
 
-**Current version: v0.4.1 (experimental).** No account, Blackbox recording or audio samples required. Flight logs are processed on your device, not uploaded to a server.
+**Current version: v0.5.0 (experimental).** No account, Blackbox recording or audio samples required. Flight logs are processed on your device, not uploaded to a server.
 
 ### Features
 
@@ -14,7 +14,7 @@ RotorSound is a free-to-access, mobile-friendly web app that converts EdgeTX rad
 - Configurable motor KV, battery cell count and chemistry, propeller diameter, pitch and blade count.
 - Motor harmonics, aerodynamic noise and optional prop wash flutter.
 - Custom drone profiles, stored locally with JSON backup and restore.
-- Adjustable camera synchronization and output duration.
+- Adjustable camera synchronization and output duration; experimental automatic synchronization and motion-assisted prop wash with original DJI O4/O4 Pro camera files.
 - 48 kHz, 16-bit mono or stereo WAV export for video editors.
 - Optional manual prop wash correction and training-data export.
 - Installable web app that can work offline after the initial load.
@@ -30,9 +30,9 @@ After flying, connect your radio using its data-capable USB port and select USB 
 ### 2. Generate your soundtrack
 
 1. Open [RotorSound](https://fpvconnoisseur.github.io/rotorsound/) in a recent browser. To explore without a flight log, try the built-in synthetic demo.
-2. Import the CSV and verify channel mapping. The starting mapping is AETR (CH1 roll, CH2 pitch, CH3 throttle, CH4 yaw), CH5 high = armed, with 988/1500/2012 microsecond endpoints. Adjust the mapping and endpoints to match your radio. For an armed-only log without an arm channel, select **Always armed**.
+2. Select one flight’s CSV, optionally together with its original DJI O4/O4 Pro MP4 or LRF. Multiple files can be selected or dropped at once; no ZIP is needed. Verify channel mapping. The starting mapping is AETR (CH1 roll, CH2 pitch, CH3 throttle, CH4 yaw), CH5 high = armed, with 988/1500/2012 microsecond endpoints. Adjust the mapping and endpoints to match your radio. For an armed-only log without an arm channel, select **Always armed**.
 3. Select a starting drone profile or set the motor, propeller and battery specifications yourself. Built-in profiles are adjustable examples, not authoritative manufacturer specifications.
-4. Adjust the camera offset and, optionally, the target video duration.
+4. If compatible camera motion uniquely matches the radio flight, sync and output length are set automatically. Otherwise adjust the camera offset and, optionally, the target video duration manually.
 5. Select **Generate audio**, preview the result, and use **Save WAV** or Share (where supported) to export it to Files or your video editor.
 6. Place the WAV at the beginning of the matching video clip. Adjust its mix level to taste. Save a custom profile if you want to reuse your configuration.
 
@@ -44,6 +44,14 @@ Camera recording and radio logging may start at different times, even when both 
 - **Negative offset:** adds silence before the audio; use when the audio response occurs too early.
 
 For example, +500 ms trims half a second from the beginning of the audio. Camera delays vary; measure the offset for your own equipment rather than assuming one universal value. Set the target video duration in seconds to generate a matching length. A new flight clears that duration. Camera offset is remembered on this device independently of drone profiles; existing installations keep their last-used offset. New installations start at zero. An offset from an older imported aircraft profile is not automatically applied.
+
+### Optional camera-assisted processing (experimental)
+
+Select one EdgeTX CSV and the original untrimmed, unstabilized DJI O4/O4 Pro `.MP4` or `.LRF` from the same flight. Either camera file works; if both independently match, the denser metadata track is preferred. Select the log and camera together, or add camera files after loading a log. Select one flight per render. Multiple separate recordings are not concatenated. Camera-only generation, other camera formats, and Blackbox import are not currently supported.
+
+RotorSound reads only the embedded DJI motion metadata via bounded file slices, without decoding or uploading the video. It looks for an unambiguous match between camera rotation and signed radio commands over multiple held-out intervals, checks recording length and continuous armed coverage, and rejects uncertain or mismatched files. The automatic offset is per-flight, does not overwrite the saved manual preference, and can be overridden. Auto output length follows the matched video; use a numeric duration to override it. **Use radio only** removes camera assistance. If a flight lacks enough distinctive rotation to validate the match, continue in radio-only mode.
+
+The O4 stores processed orientation rather than raw gyro or motor RPM. Camera telemetry may contain artifacts, particularly on affected camera hardware/firmware; mount vibration and commanded maneuvers can look like wash. RotorSound estimates band-limited angular oscillation, downweights rapid commanded/measured rotation, requires persistent corroboration beyond a noise floor, and only adjusts existing stick-based candidates. It does not create a wash event from camera motion alone, cannot prove airflow turbulence, and does not treat missing evidence as proof of no wash. Timing adjustments are bounded to 350 ms and boosts to 2× per candidate. These bounds are conservative initial engineering choices, not acoustically calibrated thresholds. The stick-only path is identical when no matched camera recording is supplied.
 
 ### Mobile and offline use
 
@@ -70,13 +78,13 @@ The detector cannot directly observe airflow, vertical velocity or gyro oscillat
 
 You do not have to hear every false prediction to contribute useful training data. Watch the video and mark the visible events you are confident about. When you have reviewed the entire exported interval, check **Trainer review complete**. Unlisted automatic predictions then become inferred negative examples, except predictions close to confirmed markers, which remain uncertain. These inferred negatives are training labels only and do not automatically suppress sound. Leave the checkbox off for partially reviewed flights.
 
-Select **Export training data** before closing the tab or changing flights. This saves a local JSON of normalized, time-relative stick controls, profile and mapping, alignment, review status, annotations, predictions and applied timing. It excludes raw calendar timestamps and unrelated telemetry. The app does not upload the export or learn automatically on-device; future models can be trained and evaluated offline from contributed data.
+Select **Export training data** before closing the tab or changing flights. This saves a local JSON of normalized, time-relative stick controls, profile and mapping, alignment, review status, annotations, predictions and applied timing. A matched camera recording adds relative-time downsampled oscillation/rotation features and both stick-only and assisted predictions. It excludes original video, camera serial numbers, raw calendar timestamps and unrelated telemetry. The app does not upload the export or learn automatically on-device; future models can be trained and evaluated offline from contributed data.
 
 Report bugs, compatibility issues, or suggestions through [GitHub Issues](https://github.com/FPVConnoisseur/rotorsound/issues). Include your device/browser, app version and relevant reproduction steps. Share training exports only if you are comfortable doing so; do not post sensitive flight data publicly.
 
 ## Privacy and limitations
 
-- Logs and rendered audio are processed locally in the browser. The normal workflow requires no account, analytics or backend processing.
+- Logs, optional camera metadata and rendered audio are processed locally in the browser. The normal workflow requires no account, analytics or backend processing.
 - Drone profiles and preferences are stored in browser storage. Export a backup to move between devices or protect against browser storage clearing. Imported log data and audio are not persisted by the app, and feedback is session-only.
 - The output is **synthesized**, not recovered original audio. Stick logs are commands rather than actual motor RPM, ESC telemetry, attitude or measured airflow. Battery sag, flight-controller corrections and camera vibration are not reconstructed.
 - Interpolation and smoothing bridge the intervals between radio samples; they do not recover missing high-frequency measurements. Results depend on the quality of the log, configuration and synchronization.
@@ -95,13 +103,15 @@ Open http://localhost:8000/ and run engine regression tests with:
 ```sh
 node tests/engine.test.cjs
 node tests/app.test.cjs
+node tests/camera.test.cjs
 ```
 
 - index.html, style.css, app.js — interface, profiles, playback and export.
 - engine.js — log parsing, channel mapping, procedural synthesis, wash heuristics and WAV encoding.
 - worker.js — background audio rendering.
+- camera.js, camera-worker.js — optional DJI metadata extraction and flight matching in a separate worker.
 - manifest.webmanifest, sw.js, icons/ — installation and offline caching.
-- tests/engine.test.cjs — regression tests.
+- tests/engine.test.cjs, tests/app.test.cjs, tests/camera.test.cjs — regression tests, app state and synthetic camera parser/matching fixtures.
 - train_feedback.py — optional offline research trainer.
 
 The engine uses real sample timestamps, linear interpolation, exponential motor smoothing, a simplified quad mixer, estimated loaded RPM, blade-pass harmonics, filtered aerodynamic noise, fades and peak normalization. Disarmed data fades to silence; prolonged log gaps are held briefly and then silenced.
@@ -129,6 +139,14 @@ The public app is hosted on GitHub Pages. A self-hosted deployment can serve the
 - Importing a flight resets the output length to Auto.
 - Added an opt-in irregular-burst flutter texture for A/B listening. Detection, flight mixer and response model are unchanged.
 - Added regression coverage and lightweight DSP optimizations.
+
+## v0.5.0 experimental camera-assisted release
+
+- Multi-select flight inputs: one radio CSV plus optional original DJI O4/O4 Pro MP4 or LRF (no ZIP required).
+- Automatic offset and length only after duration/rotation match checks; mismatches fall back to radio-only analysis.
+- Bounded camera corroboration of existing stick-based prop wash candidates; no camera-only triggers. No detector or mixer change when no validated camera file is supplied.
+- Original file contents remain local. Training exports include optional time-relative derived motion features, never the original footage.
+- Synthetic regression coverage for metadata parsing, mismatches, sync and camera-only false triggers. Real-world validation across different cameras and flights is still needed.
 
 ## Project status
 

@@ -11,28 +11,31 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<link rel="stylesheet" href="./style.css?v=0.4.1">
-<script src="./engine.js?v=0.4.1" defer></script><script src="./app.js?v=0.4.1" defer></script>
+<link rel="stylesheet" href="./style.css?v=0.5.0">
+<script src="./engine.js?v=0.5.0" defer></script><script src="./app.js?v=0.5.0" defer></script>
 </head>
 <body>
 <header class="topbar">
  <div class="brand"><div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span><i></i></div><div><h1>Rotor<span>Sound</span></h1><div class="tag">FPV FLIGHT AUDIO</div></div></div>
- <div class="version">v0.4.1 <span class="dot"></span><span id="onlineState">Local</span></div>
+ <div class="version">v0.5.0 <span class="dot"></span><span id="onlineState">Local</span></div>
 </header>
 <main class="shell">
  <section class="intro"><div><h2>Bring your flight to life.</h2><p>Create motor and propeller audio from radio stick logs.</p></div><button class="plain" id="helpBtn" aria-expanded="false">How to use <span aria-hidden="true">↗</span></button></section>
- <div id="help" class="help panel" hidden><strong>From radio to audio</strong><ol><li>Set EdgeTX <b>SD Logs</b> to the armed switch position, at 0.1 s.</li><li>Connect your radio's data USB port, choose USB Storage, and find the CSV in <b>LOGS</b>.</li><li>Import the CSV here, choose your drone and generate audio.</li><li>Save the WAV to Files and use it as the audio track in your editor. Positive offset cuts audio from the start.</li></ol><p>Install: in Safari, use Share → Add to Home Screen. After first loading the hosted app online, it can work offline. Profiles stay on this device.</p></div>
+ <div id="help" class="help panel" hidden><strong>From radio to audio</strong><ol><li>Set EdgeTX <b>SD Logs</b> to the armed switch position, at 0.1 s.</li><li>Connect your radio's data USB port, choose USB Storage, and find the CSV in <b>LOGS</b>.</li><li>Import one flight’s CSV. Select its original DJI O4 MP4 or LRF too, if available, for experimental automatic sync and motion-assisted prop wash. Choose your drone and generate audio.</li><li>Save the WAV to Files and use it as the audio track in your editor. Positive offset cuts audio from the start.</li></ol><p>Install: in Safari, use Share → Add to Home Screen. After first loading the hosted app online, it can work offline. Profiles stay on this device.</p></div>
  <div class="layout">
  <div class="maincol">
   <section class="panel flight" aria-labelledby="flightTitle">
-   <div class="section-head"><h3 id="flightTitle">Flight log</h3><span class="subtle" id="flightState">Awaiting CSV</span></div>
+   <div class="section-head"><h3 id="flightTitle">Flight files</h3><span class="subtle" id="flightState">Awaiting CSV</span></div>
    <div class="drop" id="dropZone">
-    <div class="file-icon" aria-hidden="true">↥</div><div class="file-info"><strong id="fileName">Import EdgeTX log</strong><span id="fileDesc">CSV from your radio's LOGS folder</span></div>
-    <label class="button secondary file-button">Browse<input type="file" id="fileInput" accept=".csv,text/csv,text/plain"></label>
+    <div class="file-icon" aria-hidden="true">↥</div><div class="file-info"><strong id="fileName">Import flight files</strong><span id="fileDesc">EdgeTX CSV + optional DJI O4 MP4 / LRF</span></div>
+    <label class="button secondary file-button">Browse<input type="file" id="fileInput" accept=".csv,.mp4,.lrf,.mov,text/csv,video/mp4,video/quicktime" multiple></label>
    </div>
-   <div class="row demo-row"><button class="text-btn" id="demoBtn">Try a demo flight</button><span class="subtle tiny">Your logs never leave this device.</span></div>
+   <div class="row demo-row"><button class="text-btn" id="demoBtn">Try a demo flight</button><span class="subtle tiny">Your files never leave this device.</span></div>
    <div class="metrics" id="metrics" hidden><div><span>Duration</span><strong id="logDuration">—</strong></div><div><span>Sample rate</span><strong id="logRate">—</strong></div><div><span>Samples</span><strong id="logSamples">—</strong></div></div>
    <div class="message" id="logMsg" hidden role="status"></div>
+   <div class="message" id="cameraMsg" hidden role="status"></div>
+   <p id="cameraFilesInfo" class="hint" style="overflow-wrap:anywhere"></p>
+   <div class="sync-actions"><button class="small-btn" id="autoSync" hidden>Use auto sync</button><button class="small-btn" id="removeCamera" hidden>Use radio only</button></div>
    <details id="mappingDetails" class="mapping" hidden><summary>Channel mapping <span id="mappingStatus">Auto</span></summary>
     <p class="hint">Use output channels, not raw stick labels, when possible. Check your Betaflight channel order if your radio differs.</p>
     <div class="select-grid"><label>Roll<select id="map-roll"></select></label><label>Pitch<select id="map-pitch"></select></label><label>Throttle<select id="map-throttle"></select></label><label>Yaw<select id="map-yaw"></select></label><label>Arm channel<select id="map-arm"></select></label><label>Arm direction<select id="map-armHigh"><option value="true">High = armed</option><option value="false">Low = armed</option></select></label></div>
@@ -43,7 +46,7 @@
   <section class="panel studio" aria-labelledby="studioTitle">
    <div class="section-head"><div><h3 id="studioTitle">Audio studio</h3><span class="hint" id="outputHint">Import a log to begin.</span></div><span class="pill">48 kHz · PCM</span></div>
    <div class="wave-wrap"><div class="wave-head"><span><i class="trace-indicator"></i><span id="graphLabel">THROTTLE TRACE</span></span><span id="graphTime">—</span></div><canvas id="trace" width="840" height="200" role="img" aria-label="Throttle graph or generated audio waveform"></canvas><div class="wave-footer"><span id="startTime">0:00</span><span id="endTime">—</span></div></div>
-   <div class="sync-row"><div><label for="offset">Camera offset</label><p class="hint">Positive = cut audio from start. Saved on this device, separately from drone profiles.</p></div><div class="offsetbox"><button class="step" id="offsetMinus" aria-label="Reduce offset by 10 milliseconds">−</button><input type="number" id="offset" min="-5000" max="5000" step="10" inputmode="numeric" aria-label="Camera offset in milliseconds"><span>ms</span><button class="step" id="offsetPlus" aria-label="Increase offset by 10 milliseconds">+</button></div></div>
+   <div class="sync-row"><div><label for="offset">Camera offset</label><p class="hint">Positive = cut audio from start. Matched camera files set this automatically; manual calibration stays on this device.</p></div><div class="offsetbox"><button class="step" id="offsetMinus" aria-label="Reduce offset by 10 milliseconds">−</button><input type="number" id="offset" min="-5000" max="5000" step="10" inputmode="numeric" aria-label="Camera offset in milliseconds"><span>ms</span><button class="step" id="offsetPlus" aria-label="Increase offset by 10 milliseconds">+</button></div></div>
    <input id="offsetRange" type="range" min="-5000" max="5000" step="10" aria-label="Camera offset">
    <div class="sync-actions"><button class="small-btn" id="seekerOffset">Seeker +1040 ms</button><button class="small-btn" id="zeroOffset">Zero</button></div>
    <div class="export-details"><label>Output length <small>seconds</small><input id="duration" min="0" max="1200" type="number" step=".01" inputmode="decimal" placeholder="Auto"></label><label>Audio channels<select id="stereo"><option value="true">Stereo</option><option value="false">Mono (smaller)</option></select></label></div>
@@ -63,11 +66,11 @@
     <label>Apply feedback to audio<select id="feedbackAssist"><option value="snap">Assist · align to nearby flight cues</option><option value="exact">Exact · confirmed time is flutter peak</option><option value="off">Annotations only · no audio changes</option></select></label>
     <label class="check-row"><input type="checkbox" id="reviewedWash"> Trainer review complete · unlisted predictions count as negatives</label>
    </div>
-   <details id="predictionDetails"><summary>Automatic predictions <span id="predictionCount">—</span></summary><p class="hint">Unmodified model events, shown in video time. Tap Reject to add an incorrect prediction.</p><div id="predictionList" class="prediction-list"></div></details>
+   <details id="predictionDetails"><summary>Automatic predictions <span id="predictionCount">—</span></summary><p class="hint">Automatic events (camera-assisted if a match is available), shown in video time. Tap Reject to add an incorrect prediction.</p><div id="predictionList" class="prediction-list"></div></details>
    <p id="feedbackSummary" class="hint feedback-summary" aria-live="polite"></p>
    <div id="feedbackError" class="message error" role="alert" hidden></div>
    <button class="button secondary feedback-export" id="exportTraining" disabled>↓ Export training data</button>
-   <p class="hint">Review the video, not the generated audio. If the whole output was reviewed, unlisted predictions become training negatives (not audio edits). Exports normalized stick data and labels as JSON; nothing is uploaded. Export before importing another flight.</p>
+   <p class="hint">Review the video, not the generated audio. If the whole output was reviewed, unlisted predictions become training negatives (not audio edits). Exports normalized stick data, labels and optional derived motion features as JSON; no original footage or camera serial numbers are included. Nothing is uploaded. Export before importing another flight.</p>
    <p id="trainingMsg" class="hint" role="status" hidden></p>
   </section>
  </div>
@@ -86,7 +89,7 @@
    <div class="rpm"><div><span>Estimated loaded max</span><strong id="rpmValue">32,250 <small>RPM</small></strong></div><div><span>Blade-pass frequency</span><strong id="bpf">1,613 <small>Hz</small></strong></div></div>
    <p class="hint">Estimated, not measured. Adjust RPM trim to match the sound of your drone.</p>
   </section>
-  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.4.1 engine</span></div><div id="soundSliders" class="sliders"></div><label class="detector-label">Automatic prop wash detector<select id="washDetector"><option value="recovery">Recovery · stable (v0.3)</option><option value="continuous">Continuous · experimental (v0.4)</option></select></label><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><label class="detector-label">Prop wash sound<select id="washFlutter"><option value="classic">Classic · v0.4</option><option value="irregular">Irregular bursts · experimental</option></select></label><p class="hint">Compare the two sound styles without changing automatic event timing.</p><p class="hint">Recovery mode uses throttle catches. Experimental continuous mode also estimates sustained powered descent without requiring a throttle increase. Both are untrained approximations, not measured airflow, attitude or velocity.</p></details></section>
+  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.5.0 engine</span></div><div id="soundSliders" class="sliders"></div><label class="detector-label">Automatic prop wash detector<select id="washDetector"><option value="recovery">Recovery · stable (v0.3)</option><option value="continuous">Continuous · experimental (v0.4)</option></select></label><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><label class="detector-label">Prop wash sound<select id="washFlutter"><option value="classic">Classic · v0.4</option><option value="irregular">Irregular bursts · experimental</option></select></label><p class="hint">Compare the two sound styles without changing automatic event timing.</p><p class="hint">Recovery mode uses throttle catches. Experimental continuous mode also estimates sustained powered descent without requiring a throttle increase. Both are untrained approximations, not measured airflow or velocity. A validated DJI O4 recording can refine existing candidates; vibration alone cannot trigger prop wash.</p></details></section>
  </aside>
  </div>
  <footer><span><span class="dot"></span> Processing happens on your device</span><span id="offlineStatus">Offline support available on HTTPS</span></footer>

@@ -1,5 +1,5 @@
-const CACHE='rotorsound-v0.4.1';
-const APP=['./','./index.html','./style.css?v=0.4.1','./engine.js?v=0.4.1','./app.js?v=0.4.1','./worker.js?v=0.4.1','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png'];
+const CACHE='rotorsound-v0.5.0';
+const APP=['./','./index.html','./style.css?v=0.5.0','./engine.js?v=0.5.0','./app.js?v=0.5.0','./worker.js?v=0.5.0','./camera.js?v=0.5.0','./camera-worker.js?v=0.5.0','./manifest.webmanifest','./icons/icon-192.png','./icons/icon-512.png'];
 self.addEventListener('install',event=>event.waitUntil(caches.open(CACHE).then(cache=>cache.addAll(APP)).then(()=>self.skipWaiting())));
 self.addEventListener('activate',event=>event.waitUntil(caches.keys().then(keys=>Promise.all(keys.filter(k=>k.startsWith('rotorsound-')&&k!==CACHE).map(k=>caches.delete(k)))).then(()=>self.clients.claim())));
 self.addEventListener('fetch',event=>{
