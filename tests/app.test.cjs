@@ -6,7 +6,7 @@ const R=require('../engine.js');
 const html=fs.readFileSync(path.join(__dirname,'../index.html'),'utf8');
 const script=fs.readFileSync(path.join(__dirname,'../app.js'),'utf8');
 const nop=()=>{};
-function createApp(initial={}){
+function createApp(initial={},cameraResponse=null){
  const entries={},storage=new Map(Object.entries(initial).map(([k,v])=>[k,JSON.stringify(v)])),downloads=[],blobs=new Map();
  function el(tag,def={}){
   const x={tagName:tag,hidden:!!def.hidden,value:def.value||'',checked:false,textContent:'',children:[],style:{},dataset:{},events:{},attributes:{},classList:{toggle:nop,add:nop,remove:nop},clientWidth:350,clientHeight:120,
@@ -20,8 +20,9 @@ function createApp(initial={}){
  }
  entries.feedbackAssist.value='snap';
  class FakeWorker{
+  constructor(url){this.isCamera=url.includes('camera-worker');}
   terminate(){}
-  postMessage(req){setImmediate(()=>{try{const res=R.synthesize(req.data,req.settings,req.duration,()=>{},req.options);this.onmessage({data:{type:'done',...res}})}catch(e){this.onmessage({data:{type:'error',message:e.message}})}})}
+  postMessage(req){if(this.isCamera){setImmediate(()=>this.onmessage({data:cameraResponse||{type:'done',match:null,ignored:[{name:req.files[0].name,reason:'Motion mismatch'}]}}));return;}setImmediate(()=>{try{const res=R.synthesize(req.data,req.settings,req.duration,()=>{},req.options);this.onmessage({data:{type:'done',...res}})}catch(e){this.onmessage({data:{type:'error',message:e.message}})}})}
  }
  const context={window:{RotorSound:R,addEventListener:nop,devicePixelRatio:1},document:{getElementById:id=>entries[id],createElement:el,body:el('body')},navigator:{onLine:true},location:{protocol:'http:',hostname:'localhost'},localStorage:{getItem:k=>storage.get(k),setItem:(k,v)=>storage.set(k,v)},Worker:FakeWorker,URL:{createObjectURL(b){const u='blob:'+blobs.size;blobs.set(u,b);return u},revokeObjectURL:nop},Blob,File,console,setTimeout:()=>0,clearTimeout,Math,Number,JSON,Map,Set,Date};
  vm.createContext(context);vm.runInContext(script,context);
@@ -64,11 +65,26 @@ function createApp(initial={}){
  e.duration.value='3';e.duration.fire('input');e.confirmedWash.value='1.2';e.confirmedWash.fire('input');e.feedbackAssist.value='exact';e.feedbackAssist.fire('change');
  e.exportTraining.click();
  const payload=JSON.parse(await blobs.get(downloads.at(-1).url).text());
- assert.equal(payload.engineVersion,'0.4.1');assert.equal(payload.rendering.flutter,'irregular');
+ assert.equal(payload.engineVersion,'0.5.0');assert.equal(payload.rendering.flutter,'irregular');
  assert.deepEqual(payload.annotations.confirmed,[1.2]);
  e.render.click();
  await new Promise(r=>setTimeout(r,1000));
  assert.equal(e.playerWrap.hidden,false);
  assert.equal(blobs.get(e.download.href).size,44+3*48000*4);
+
+ // UI state test: multi-file import, matched sync, separate manual preference and clear on next flight.
+ assert.match(html,/<input[^>]+id="fileInput"[^>]+multiple/);
+ const m={type:'done',match:{ok:true,offsetMs:1040,name:'test.LRF',score:.9,camera:{duration:22.95,rate:50,model:'Synthetic',coverage:1,jitter:new Float32Array(1148),texture:new Float32Array(1148),motion:new Float32Array(1148),usable:new Uint8Array(1148).fill(1)}},ignored:[]};
+ const camApp=createApp({},m),ce=camApp.entries;
+ const radio=new File([R.demoCSV()],'flight.csv'),video=new File(['placeholder'],'test.LRF');
+ await camApp.context.importFiles([radio,video]);await new Promise(r=>setTimeout(r,20));
+ assert.equal(Number(ce.offset.value),1040);assert.match(ce.cameraMsg.textContent,/Camera matched/);assert.equal(camApp.context.readDuration(),22.95);
+ assert.equal(JSON.parse(camApp.storage.get('rotorsound.cameraOffset.v1')),0,'automatic flight offset does not persist');
+ ce.removeCamera.click();assert.equal(Number(ce.offset.value),0);assert.equal(ce.cameraMsg.hidden,true);
+ await camApp.context.importFiles([radio,video]);await new Promise(r=>setTimeout(r,20));
+ await camApp.context.importFiles([radio]);assert.equal(Number(ce.offset.value),0);assert.equal(ce.cameraMsg.hidden,true);
+ const wrong=createApp();await wrong.context.importFiles([radio,video]);await new Promise(r=>setTimeout(r,20));
+ assert.match(wrong.entries.cameraMsg.textContent,/Camera not used/);assert.equal(wrong.entries.render.disabled,false);assert.equal(Number(wrong.entries.offset.value),0);
+ await wrong.context.importFiles([radio,radio]);assert.match(wrong.entries.logMsg.textContent,/one radio CSV/);assert.equal(wrong.entries.render.disabled,false);
  console.log('App tests passed: defaults, migration, independent synchronization, profile persistence, duration reset, flutter selection, trainer JSON and WAV.');
 })().catch(e=>{console.error(e);process.exitCode=1});
