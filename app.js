@@ -10,6 +10,8 @@ let storageWorks=true,dirty=false;
 let appliedAnalysis=null,feedbackOptions=null,feedbackInvalid=false,demoFlight=false;
 let cameraFiles=[],cameraMatch=null,cameraWorker=null,cameraToken=0,importToken=0,cameraBusy=false,autoOffset=false,manualOffset=0;
 let cameraIgnored=[];
+// A manual edit wins for this flight, including while a match is in progress.
+let manualSyncOverride=false,preparedLog=null,preparedMapKey=null;
 const controls={};
 function loadJSON(key){try{return JSON.parse(localStorage.getItem(key)||'null');}catch{return null;}}
 function saveJSON(key,value){try{localStorage.setItem(key,JSON.stringify(value));return true;}catch{storageWorks=false;$('savedLabel').textContent='Storage unavailable';return false;}}
@@ -65,7 +67,7 @@ function invalidate(){
 }
 function settingChanged(key,value){
  if(key==='offset'&&p.offset!==value)$('reviewedWash').checked=false;
- p=R.profile({...p,[key]:value});if(key==='offset'){manualOffset=p.offset;autoOffset=false;showCamera();}if(key!=='offset')dirty=true;persistDraft();profileOptions();syncSettings();invalidate();
+ p=R.profile({...p,[key]:value});if(key==='offset'){manualOffset=p.offset;autoOffset=false;manualSyncOverride=true;showCamera();}if(key!=='offset')dirty=true;persistDraft();profileOptions();syncSettings();invalidate();
 }
 function makeSegments(id,values,key){
  const el=$(id);for(const [v,label] of values){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.value=String(v);b.addEventListener('click',()=>settingChanged(key,v));el.append(b);}
@@ -182,6 +184,10 @@ function showWashStatus(){
 }
 function reprepare(){
  if(!log)return;
+ // Profile changes can change sound settings without changing the radio data.
+ const mapKey=JSON.stringify(Object.keys(R.DEFAULT_MAP).map(k=>map[k]));
+ if(data&&log===preparedLog&&mapKey===preparedMapKey){invalidate();return;}
+ preparedLog=log;preparedMapKey=mapKey;
  try{
   data=R.prepare(log,map);flightAnalysis=data.armed?R.analyzeFlight(data,{mode:detector}):null;status('logMsg',data.warnings.join('\n'));$('mappingStatus').textContent=data.armed?'Mapped':'Check arm';
   $('flightState').textContent=data.armed?'Log loaded':'Check arm mapping';
@@ -208,7 +214,7 @@ function showCamera(){
 }
 function stopCameraMatch(){cameraToken++;if(cameraWorker){cameraWorker.terminate();cameraWorker=null;}cameraBusy=false;}
 function clearCamera(restore=true){stopCameraMatch();cameraFiles=[];cameraMatch=null;cameraIgnored=[];if(restore&&autoOffset){p=R.profile({...p,offset:manualOffset});syncSettings();}autoOffset=false;showCamera();}
-function useAutoOffset(){if(!cameraMatch)return;autoOffset=true;if(p.offset!==cameraMatch.offsetMs)$('reviewedWash').checked=false;p=R.profile({...p,offset:cameraMatch.offsetMs});syncSettings();showCamera();}
+function useAutoOffset(){if(!cameraMatch)return;manualSyncOverride=false;autoOffset=true;if(p.offset!==cameraMatch.offsetMs)$('reviewedWash').checked=false;p=R.profile({...p,offset:cameraMatch.offsetMs});syncSettings();showCamera();}
 $('autoSync').addEventListener('click',()=>{useAutoOffset();invalidate();});
 $('removeCamera').addEventListener('click',()=>{clearCamera();if(data?.armed)flightAnalysis=R.analyzeFlight(data,{mode:detector});$('reviewedWash').checked=false;invalidate();});
 function startCameraMatch(){
@@ -219,7 +225,7 @@ function startCameraMatch(){
   cameraWorker.onmessage=e=>{if(token!==cameraToken)return;const msg=e.data;
    if(msg.type==='progress'){cameraStatus('Checking camera motion… '+Math.round(msg.progress*100)+'%');return;}
    if(msg.type!=='done')return;stopCameraMatch();cameraMatch=msg.match;cameraIgnored=msg.ignored||[];
-   if(cameraMatch){useAutoOffset();flightAnalysis=R.analyzeFlight(data,{mode:detector,cameraMatch});}else flightAnalysis=R.analyzeFlight(data,{mode:detector});
+   if(cameraMatch){if(!manualSyncOverride)useAutoOffset();flightAnalysis=R.analyzeFlight(data,{mode:detector,cameraMatch});}else flightAnalysis=R.analyzeFlight(data,{mode:detector});
    $('reviewedWash').checked=false;showCamera();invalidate();
   };
   cameraWorker.onerror=()=>{if(token!==cameraToken)return;stopCameraMatch();cameraIgnored=[{name:'Camera',reason:'Motion analysis could not run in this browser.'}];showCamera();invalidate();};
@@ -245,7 +251,7 @@ async function importFiles(files){
 async function loadFlight(text,name,isDemo=false){
  try{
   const next=R.parseCSV(text);if(next.duration>3600)throw new Error('Logs longer than 1 hour are not supported.');
-  clearCamera();log=next;filename=name;demoFlight=isDemo;$('duration').value='';resetFeedback();$('fileName').textContent=name;$('fileDesc').textContent='EdgeTX flight log imported · optional camera files welcome';
+  clearCamera();manualSyncOverride=false;log=next;filename=name;demoFlight=isDemo;$('duration').value='';resetFeedback();$('fileName').textContent=name;$('fileDesc').textContent='EdgeTX flight log imported · optional camera files welcome';
   $('metrics').hidden=false;$('logDuration').textContent=formatTime(log.duration);$('logRate').textContent=log.rate.toFixed(1)+' Hz';$('logSamples').textContent=log.times.length.toLocaleString();$('mappingDetails').hidden=false;
   setMapControls(true);reprepare();persistDraft();return true;
  }catch(err){status('logMsg',err.message,true);$('flightState').textContent=log?'Previous log retained':'Import failed';return false;}
