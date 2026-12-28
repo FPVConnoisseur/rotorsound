@@ -16,3 +16,4 @@ jobs:
       - run: node tests/engine.test.cjs
       - run: node tests/app.test.cjs
       - run: node tests/camera.test.cjs
+      - run: node tests/flow.test.cjs
