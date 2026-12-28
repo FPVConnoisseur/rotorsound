@@ -5,29 +5,29 @@
 <meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
 <meta name="theme-color" content="#111616">
 <meta name="apple-mobile-web-app-capable" content="yes">
-<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-status-bar-style" content="default">
 <meta name="apple-mobile-web-app-title" content="RotorSound">
 <title>RotorSound — FPV flight audio</title>
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<link rel="stylesheet" href="./style.css?v=0.5.0">
-<script src="./engine.js?v=0.5.0" defer></script><script src="./app.js?v=0.5.1" defer></script>
+<link rel="stylesheet" href="./style.css?v=0.6.0">
+<script src="./engine.js?v=0.6.0" defer></script><script src="./app.js?v=0.6.0" defer></script>
 </head>
 <body>
 <header class="topbar">
  <div class="brand"><div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span><i></i></div><div><h1>Rotor<span>Sound</span></h1><div class="tag">FPV FLIGHT AUDIO</div></div></div>
- <div class="version">v0.5.1 <span class="dot"></span><span id="onlineState">Local</span></div>
+ <div class="version">v0.6.0 <span class="dot"></span><span id="onlineState">Local</span></div>
 </header>
 <main class="shell">
  <section class="intro"><div><h2>Bring your flight to life.</h2><p>Create motor and propeller audio from radio stick logs.</p></div><button class="plain" id="helpBtn" aria-expanded="false">How to use <span aria-hidden="true">↗</span></button></section>
- <div id="help" class="help panel" hidden><strong>From radio to audio</strong><ol><li>Set EdgeTX <b>SD Logs</b> to the armed switch position, at 0.1 s.</li><li>Connect your radio's data USB port, choose USB Storage, and find the CSV in <b>LOGS</b>.</li><li>Import one flight’s CSV. Select its original DJI O4 MP4 or LRF too, if available, for experimental automatic sync and motion-assisted prop wash. Choose your drone and generate audio.</li><li>Save the WAV to Files and use it as the audio track in your editor. Positive offset cuts audio from the start.</li></ol><p>Install: in Safari, use Share → Add to Home Screen. After first loading the hosted app online, it can work offline. Profiles stay on this device.</p></div>
+ <div id="help" class="help panel" hidden><strong>From radio to audio</strong><ol><li>Set EdgeTX <b>SD Logs</b> to the armed switch position, at 0.1 s.</li><li>Connect your radio's data USB port, choose USB Storage, and find the CSV in <b>LOGS</b>.</li><li>Import one flight’s CSV. Select its original video too, if available. DJI O4 metadata can help sync and detect prop wash automatically. Tap Analyze video motion to try optional pixel-based analysis. Choose your drone and generate audio.</li><li>Save the WAV to Files and use it as the audio track in your editor. Positive offset cuts audio from the start.</li></ol><p>Install: in Safari, use Share → Add to Home Screen. After first loading the hosted app online, it can work offline. Profiles stay on this device.</p></div>
  <div class="layout">
  <div class="maincol">
   <section class="panel flight" aria-labelledby="flightTitle">
    <div class="section-head"><h3 id="flightTitle">Flight files</h3><span class="subtle" id="flightState">Awaiting CSV</span></div>
    <div class="drop" id="dropZone">
-    <div class="file-icon" aria-hidden="true">↥</div><div class="file-info"><strong id="fileName">Import flight files</strong><span id="fileDesc">EdgeTX CSV + optional DJI O4 MP4 / LRF</span></div>
+    <div class="file-icon" aria-hidden="true">↥</div><div class="file-info"><strong id="fileName">Import flight files</strong><span id="fileDesc">EdgeTX CSV + optional video (MP4 / LRF / MOV)</span></div>
     <label class="button secondary file-button">Browse<input type="file" id="fileInput" accept=".csv,.mp4,.lrf,.mov,text/csv,video/mp4,video/quicktime" multiple></label>
    </div>
    <div class="row demo-row"><button class="text-btn" id="demoBtn">Try a demo flight</button><span class="subtle tiny">Your files never leave this device.</span></div>
@@ -35,7 +35,7 @@
    <div class="message" id="logMsg" hidden role="status"></div>
    <div class="message" id="cameraMsg" hidden role="status"></div>
    <p id="cameraFilesInfo" class="hint" style="overflow-wrap:anywhere"></p>
-   <div class="sync-actions"><button class="small-btn" id="autoSync" hidden>Use auto sync</button><button class="small-btn" id="removeCamera" hidden>Use radio only</button></div>
+   <div class="sync-actions"><button class="small-btn" id="analyzeVideo" hidden>Analyze video motion (experimental)</button><button class="small-btn" id="autoSync" hidden>Use auto sync</button><button class="small-btn" id="removeCamera" hidden>Use radio only</button></div>
    <details id="mappingDetails" class="mapping" hidden><summary>Channel mapping <span id="mappingStatus">Auto</span></summary>
     <p class="hint">Use output channels, not raw stick labels, when possible. Check your Betaflight channel order if your radio differs.</p>
     <div class="select-grid"><label>Roll<select id="map-roll"></select></label><label>Pitch<select id="map-pitch"></select></label><label>Throttle<select id="map-throttle"></select></label><label>Yaw<select id="map-yaw"></select></label><label>Arm channel<select id="map-arm"></select></label><label>Arm direction<select id="map-armHigh"><option value="true">High = armed</option><option value="false">Low = armed</option></select></label></div>
@@ -89,7 +89,7 @@
    <div class="rpm"><div><span>Estimated loaded max</span><strong id="rpmValue">32,250 <small>RPM</small></strong></div><div><span>Blade-pass frequency</span><strong id="bpf">1,613 <small>Hz</small></strong></div></div>
    <p class="hint">Estimated, not measured. Adjust RPM trim to match the sound of your drone.</p>
   </section>
-  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.5.0 engine</span></div><div id="soundSliders" class="sliders"></div><label class="detector-label">Automatic prop wash detector<select id="washDetector"><option value="recovery">Recovery · stable (v0.3)</option><option value="continuous">Continuous · experimental (v0.4)</option></select></label><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><label class="detector-label">Prop wash sound<select id="washFlutter"><option value="classic">Classic · v0.4</option><option value="irregular">Irregular bursts · experimental</option></select></label><p class="hint">Compare the two sound styles without changing automatic event timing.</p><p class="hint">Recovery mode uses throttle catches. Experimental continuous mode also estimates sustained powered descent without requiring a throttle increase. Both are untrained approximations, not measured airflow or velocity. A validated DJI O4 recording can refine existing candidates; vibration alone cannot trigger prop wash.</p></details></section>
+  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.6.0 engine</span></div><div id="soundSliders" class="sliders"></div><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><label class="detector-label">Automatic prop wash detector<select id="washDetector"><option value="auto">Automatic (recommended)</option><option value="recovery">Recovery only</option><option value="continuous">Continuous · experimental</option></select></label><label class="detector-label">Prop wash sound<select id="washFlutter"><option value="fc">Motor corrections (v0.6)</option><option value="classic">Classic</option><option value="irregular">Irregular bursts</option></select></label><p class="hint">Automatic uses recovery detection with sticks alone and considers powered descent with a matched video or camera motion track. Video motion only refines existing candidates; it cannot prove turbulence.</p></details></section>
  </aside>
  </div>
  <footer><span><span class="dot"></span> Processing happens on your device</span><span id="offlineStatus">Offline support available on HTTPS</span></footer>

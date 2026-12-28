@@ -31,6 +31,53 @@ function sampleIndex(v,fileSize){
   return {times,pos,sizes,duration:t/scale};
  }throw new Error('No supported DJI motion track. Import the original unstabilized O4 MP4 or LRF.');
 }
+// Bounded, non-fragmented MP4 video index for WebCodecs. Unsupported layouts
+// are handled by the browser's own video element instead of guessing.
+async function videoIndex(file){
+ const v=await moov(file);
+ for(const tr of boxes(v,0,v.byteLength).filter(b=>b.type==='trak')){
+  const md=child(v,tr,'mdia');if(!md)continue;const hd=child(v,md,'hdlr');
+  if(!hd||hd.p+12>hd.end||text(v,hd.p+8,4)!=='vide')continue;
+  const mi=child(v,md,'minf'),st=mi&&child(v,mi,'stbl');check(st,'No video sample table.');
+  const sd=child(v,st,'stsd');check(sd&&sd.p+8<=sd.end);const entries=boxes(v,sd.p+8,sd.end);check(entries.length===1,'Multiple video sample descriptions.');
+  const e=entries[0],avc=e.type==='avc1'||e.type==='avc3',hevc=e.type==='hvc1'||e.type==='hev1';
+  check((avc||hevc)&&e.end-e.p>=78,'Unsupported WebCodecs video codec.');
+  const width=v.getUint16(e.p+24),height=v.getUint16(e.p+26);
+  check(width>0&&height>0&&width<=8192&&height<=8192,'Unsupported video dimensions.');
+  const config=boxes(v,e.p+78,e.end).find(b=>b.type===(avc?'avcC':'hvcC'));
+  check(config,'No codec configuration.');
+  const desc=new Uint8Array(v.buffer,v.byteOffset+config.p,config.end-config.p).slice();
+  let codec;
+  if(avc){check(desc.length>=4);codec=e.type+'.'+Array.from(desc.slice(1,4),x=>x.toString(16).padStart(2,'0')).join('');}
+  else{
+   check(desc.length>=23);const profile=desc[1],space=['','A','B','C'][profile>>6];
+   let compatibility=0;for(let j=0;j<32;j++)if(desc[2+(j>>3)]&(1<<(7-(j%8))))compatibility+=2**j;
+   const constraint=Array.from(desc.slice(6,12));while(constraint.length&&constraint.at(-1)===0)constraint.pop();
+   codec=e.type+'.'+space+(profile&31)+'.'+compatibility.toString(16)+'.'+(profile&32?'H':'L')+desc[12]+(constraint.length?'.'+constraint.map(x=>x.toString(16).padStart(2,'0')).join('.'):'');
+  }
+  const mh=child(v,md,'mdhd');check(mh);const ver=v.getUint8(mh.p);check(ver===0||ver===1);
+  const scale=u32(v,mh.p+(ver===1?20:12));check(scale>0);
+  const sz=child(v,st,'stsz');check(sz&&sz.p+12<=sz.end);const fixed=u32(v,sz.p+4),n=u32(v,sz.p+8);
+  check(n>0&&n<=180000&&(fixed||sz.p+12+4*n<=sz.end),'Video sample index too large.');
+  const tt=table(v,child(v,st,'stts'),8),pts=new Float64Array(n);let at=0,t=0;
+  for(let i=0;i<tt.count;i++){const p=tt.start+8*i,count=u32(v,p),delta=u32(v,p+4);check(delta>0&&at+count<=n);for(let j=0;j<count;j++){pts[at++]=t;t+=delta;}}
+  check(at===n&&t/scale>0&&t/scale<=MAX_SECONDS,'Video exceeds the 20-minute analysis limit.');
+  const ct=child(v,st,'ctts');if(ct){const tab=table(v,ct,8),signed=v.getUint8(ct.p)===1;at=0;for(let i=0;i<tab.count;i++){const p=tab.start+8*i,count=u32(v,p),d=signed?v.getInt32(p+4):u32(v,p+4);check(at+count<=n);for(let j=0;j<count;j++)pts[at++]+=d;}check(at===n);}
+  let min=Infinity;for(const x of pts)min=Math.min(min,x);
+  for(let i=0;i<n;i++)pts[i]=Math.round((pts[i]-min)*1e6/scale);
+  const sc=table(v,child(v,st,'stsc'),12),co=child(v,st,'co64')||child(v,st,'stco');check(co);const wide=co.type==='co64',offsets=table(v,co,wide?8:4);check(sc.count>0&&u32(v,sc.start)===1);
+  const pos=new Float64Array(n),sizes=new Uint32Array(n);let s=0,sci=0;
+  for(let i=0;i<offsets.count;i++){
+   while(sci+1<sc.count&&u32(v,sc.start+12*(sci+1))<=i+1)sci++;
+   let off=wide?u64(v,offsets.start+i*8):u32(v,offsets.start+i*4);const count=u32(v,sc.start+12*sci+4);check(count>0&&s+count<=n&&u32(v,sc.start+12*sci+8)===1);
+   for(let k=0;k<count;k++){const size=fixed||u32(v,sz.p+12+s*4);check(size>0&&size<=32*1024*1024&&off+size<=file.size,'Invalid video sample.');pos[s]=off;sizes[s++]=size;off+=size;}
+  }check(s===n);
+  const ss=child(v,st,'stss'),key=new Uint8Array(n);if(ss){const tab=table(v,ss,4);for(let i=0;i<tab.count;i++){const x=u32(v,tab.start+4*i);check(x>0&&x<=n);key[x-1]=1;}}else key.fill(1);
+  check(key[0],'Video does not start at a keyframe.');
+  return {codec,width,height,description:desc,pts,pos,sizes,key,duration:t/scale};
+ }throw Error('No supported video track.');
+}
+
 function pb(b){const out=[];let p=0;const varint=()=>{let n=0,m=1;for(let i=0;i<10;i++){check(p<b.length);const a=b[p++];n+=(a&127)*m;if(a<128)return n;m*=128;}throw new Error('Invalid DJI protobuf.');};
  while(p<b.length){const key=varint(),field=Math.floor(key/8),wire=key%8;check(field>0);let value;if(wire===0)value=varint();else{const n=wire===2?varint():wire===5?4:wire===1?8:-1;check(n>=0&&p+n<=b.length);value=b.subarray(p,p+n);p+=n;}out.push({field,wire,value});}return out;
 }
@@ -113,5 +160,5 @@ function chooseMatch(matches){
  }
  return {match:best,ignored:ranked.slice(1).map(m=>({name:m.name,reason:'Matching recording verified; denser metadata track preferred.'}))};
 }
-const api={readDJI,matchFlight,chooseMatch};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.RotorCamera=api;
+const api={readDJI,matchFlight,chooseMatch,videoIndex};if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.RotorCamera=api;
 })(typeof self!=='undefined'?self:globalThis);

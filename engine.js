@@ -305,9 +305,102 @@
     for(let i=0;i<n;i++)if(changed[i])wash[i]=overlay[i];
     return {...base,wash,events:findWashEvents(wash,rate),detector:base.detector+'+camera-experimental',stickOnlyEvents:base.events,cameraAssisted:assisted};
   }
+  // v0.6: the camera changes the envelope of stick-supported candidates, not
+  // their underlying existence. Work in log time, honoring the active manual
+  // alignment after the source has independently passed flight matching.
+  function refineMotion(data,base,options={}){
+    const cm=options.cameraMatch,vm=options.visualMatch,rate=base.rate,n=base.wash.length;
+    const activeOffset=Number(options.offsetMs);
+    const has=(m,visual)=>{const c=m?.camera;
+      return !!(m?.ok&&m.score>=.58&&c&&c.rate===rate&&c.coverage>=.65&&
+        c.motion&&c.usable?.length===c.motion.length&&(visual?c.score?.length===c.motion.length:c.jitter?.length===c.motion.length&&c.texture?.length===c.motion.length));
+    };
+    const gyro=has(cm,false),vision=has(vm,true);
+    if(!gyro&&!vision)return base;
+    const trace=analysisTrace(data);
+    function sample(m,visual){
+      if(!has(m,visual))return null;
+      const c=m.camera,offset=(Number.isFinite(activeOffset)?activeOffset:m.offsetMs)/1000;
+      if(!Number.isFinite(offset)||Math.abs(offset)>5)return null;
+      const values=new Float32Array(n),valid=new Uint8Array(n),quiet=[];
+      for(let i=0;i<n;i++){
+        const k=Math.round((i/rate-offset)*c.rate);
+        if(k<0||k>=c.usable.length||!c.usable[k]||!trace.armed[i])continue;
+        const val=visual?c.score[k]:c.jitter[k],slow=c.motion[k];
+        if(!Number.isFinite(val+slow)||val<0)continue;
+        // A strong requested acro rotation is not positive wash evidence.
+        const commandGate=clamp((.70-trace.motion[i])/.32,0,1);
+        const rotationGate=clamp((260-slow)/120,0,1);
+        const gate=commandGate*rotationGate;
+        if(gate<.55)continue;
+        valid[i]=1;values[i]=val*gate;
+        if(trace.motion[i]<.16&&slow<70&&base.wash[i]<.055&&trace.throttle[i]>.12&&trace.throttle[i]<.8)quiet.push(values[i]);
+      }
+      // Unknown or unreliable quiet reference never acts as a negative.
+      const floor=Math.max(visual ? .010 : 6,(visual?2.0:2.8)*quantile(quiet,.5));
+      return {values,valid,floor,quiet:quiet.length,visual};
+    }
+    const g=sample(cm,false),v=sample(vm,true),wash=Float32Array.from(base.wash),assisted=[];
+    // Nearby powered descent/catch candidates may describe one physical event.
+    const groups=[];
+    for(const e of base.events){
+      const last=groups.at(-1);
+      if(last&&e.start-last.end<=.50){last.end=e.end;last.events.push(e);if(e.strength>last.strength){last.strength=e.strength;last.peak=e.peak;}}
+      else groups.push({...e,events:[e]});
+    }
+    const norm=(s,i)=>s&&s.valid[i]?clamp((s.values[i]-s.floor*(s.visual ? .65 : .42))/(s.floor*(s.visual?4.0:2.5)-s.floor*(s.visual ? .65 : .42)),0,1):0;
+    for(const group of groups){
+      const a=Math.max(0,Math.floor((group.start-.32)*rate)),b=Math.min(n-1,Math.ceil((group.end+.45)*rate));
+      const len=b-a+1,target=new Float32Array(len),coverage=new Uint8Array(len);
+      let peak=-1,highRun=0,maxRun=0,usable=0,agree=0,hasVisual=0,hasGyro=0;
+      for(let i=a;i<=b;i++){
+        const j=i-a,vg=!!g?.valid[i],vv=!!v?.valid[i],gn=norm(g,i),vn=norm(v,i);
+        if(vg||vv){coverage[j]=1;usable++;}
+        if(vg)hasGyro++;if(vv)hasVisual++;
+        // If both signals are reliable, prefer agreement; reduce isolated gyro
+        // spikes that have little corresponding high-frequency image motion.
+        let s=vv&&vg ? .70*Math.sqrt(gn*vn)+.30*vn : vv ? .80*vn : vg ? .90*gn : 0;
+        if(trace.throttle[i]<base.reference*.23)s=0; // rotors barely powered
+        if(vv&&vg&&gn>.2&&vn>.2)agree++;
+        target[j]=s;
+        const supported=(vg&&g.values[i]>=g.floor&&cm.camera.texture[Math.round((i/rate-(Number.isFinite(activeOffset)?activeOffset:cm.offsetMs)/1000)*rate)]>=g.floor*.55&&(!vv||vn>.12))||(vv&&v.values[i]>=v.floor*1.4&&(!vg||gn>.08||vn>.40));
+        highRun=supported?highRun+1:0;maxRun=Math.max(maxRun,highRun);
+        if(peak<0||s>target[peak])peak=j;
+      }
+      const corroborated=peak>=0&&maxRun>=Math.round(.18*rate)&&target[peak]>.13;
+      if(corroborated){
+        // Smooth the observed envelope (roughly 60 ms), rather than shift a
+        // guessed recovery peak by a fixed amount. Undercalibrated amplitude
+        // is intentionally bounded; force zero at invalid / disarmed samples.
+        let smooth=0;
+        for(let j=0;j<len;j++){
+          const i=a+j;
+          smooth+=(target[j]-smooth)*(1-Math.exp(-1/(rate*.055)));
+          const edge=clamp(Math.min(j,len-1-j)/(rate*.12),0,1);
+          const observed=.70*smooth;
+          if(!trace.armed[i]){wash[i]=0;continue;}
+          if(coverage[j])wash[i]=clamp(base.wash[i]*(1-.86*edge)+observed*.86*edge,0,.78);
+        }
+        assisted.push({originalPeak:group.peak,motionPeak:(a+peak)/rate,source:hasVisual&&hasGyro?'camera+visual':hasVisual?'visual':'camera',observedStrength:target[peak],agreementSamples:agree,noiseFloor:g?.floor??null,visualFloor:v?.floor??null});
+      }else if(usable/len>.75){
+        // Silence is only tentative negative evidence, and only when a
+        // properly matched signal is valid across the event. Never delete a
+        // candidate due to missing data. Strong turns can invalidate it.
+        const factor=hasVisual/len>.75&&v.quiet>=30?(hasGyro/len>.75 ? .45 : .62) : hasGyro/len>.75&&g.quiet>=30 ? .72 : 1;
+        for(let i=a;i<=b;i++){const edge=clamp(Math.min(i-a,b-i)/(rate*.12),0,1);if(coverage[i-a])wash[i]*=1-(1-factor)*edge;}
+      }
+    }
+    return {...base,wash,events:findWashEvents(wash,rate),detector:base.detector+'+motion-v0.6',stickOnlyEvents:base.events,cameraAssisted:assisted,
+      motionSources:{camera:!!g,visual:!!v}};
+  }
   function analyzeFlight(data,options={}) {
-    const base=analyzeStickFlight(data,options);
-    return options.cameraMatch?cameraAssist(data,base,options.cameraMatch):base;
+    // Auto retains the conservative stick-only fallback. A verified motion
+    // source enables powered-descent candidates and evidence-shaped timing.
+    const mode=options.mode==='auto'?(options.cameraMatch?.ok||options.visualMatch?.ok?'continuous':'recovery'):options.mode;
+    const base=analyzeStickFlight(data,{...options,mode});
+    if(options.mode==='auto'||options.mode==='continuous'||options.visualMatch?.ok)
+      return refineMotion(data,base,options);
+    return options.cameraMatch?cameraAssist(data,base,{...options.cameraMatch,offsetMs:options.offsetMs??options.cameraMatch.offsetMs}):base;
   }
   // User marks video-relative times. Accept seconds or m:ss(.sss) and reject
   // ambiguous or out-of-range values rather than silently clipping them.
@@ -406,7 +499,7 @@
     // CSV's calendar time, GPS, radio serial or unrelated telemetry.
     const range=[displayStart,Math.max(displayStart,displayEnd)];
     const review=reviewedPredictions(automatic,{...options,offsetMs:Math.round(start*1000)},range);
-    return {format:'RotorSound-training',version:1,engineVersion:'0.5.0',
+    return {format:'RotorSound-training',version:1,engineVersion:'0.6.0',
       source:options.demo?'synthetic-demo':'user-flight',profile:profile(settings),mapping:{...mapping},
       log:{duration:data.duration,sampleRate:data.rate,columns:['logSeconds','throttle','roll','pitch','yaw','armed'],
         samples:Array.from(data.times,(t,i)=>[t,data.throttle[i],data.roll[i],data.pitch[i],data.yaw[i],data.arm[i]>0?1:0])},
@@ -414,7 +507,8 @@
         reviewRangeVideo:range,confirmed:[...(options.confirmed||[])],rejected:[...(options.rejected||[])],inferredRejected:review.inferredRejected,uncertainPredictions:review.uncertain},
       automatic:{detector:automatic.detector,reference:automatic.reference,source:automatic.source,confidence:automatic.confidence,events:automatic.events,...(automatic.stickOnlyEvents?{stickOnlyEvents:automatic.stickOnlyEvents,cameraAssisted:automatic.cameraAssisted}:{})},
       ...(options.cameraMatch?.ok?{camera:{model:options.cameraMatch.camera.model,offsetMs:options.cameraMatch.offsetMs,score:options.cameraMatch.score,duration:options.cameraMatch.camera.duration,rate:10,columns:['videoSeconds','oscillationDegPerSec','rotationDegPerSec','usable'],samples:Array.from({length:Math.floor(options.cameraMatch.camera.jitter.length/5)},(_,i)=>[i/10,options.cameraMatch.camera.jitter[i*5],options.cameraMatch.camera.motion[i*5],options.cameraMatch.camera.usable[i*5]])}}:{}),
-      rendering:{flutter:options.flutter==='irregular'?'irregular':'classic',assist:feedback.assist,applied:feedback.applied,events:feedback.events}
+      ...(options.visualMatch?.ok?{visual:{model:'Optical flow (experimental)',offsetMs:options.visualMatch.offsetMs,score:options.visualMatch.score,duration:options.visualMatch.camera.duration,rate:10,columns:['videoSeconds','relativeMotionScore','slowMotionProxy','usable'],samples:Array.from({length:Math.floor(options.visualMatch.camera.score.length/5)},(_,i)=>[i/10,options.visualMatch.camera.score[i*5],options.visualMatch.camera.motion[i*5],options.visualMatch.camera.usable[i*5]])}}:{}),
+      rendering:{flutter:options.flutter==='fc'?'fc':options.flutter==='irregular'?'irregular':'classic',assist:feedback.assist,applied:feedback.applied,events:feedback.events}
     };
   }
   function renderPlan(data,p,requestedDuration=0) {
@@ -439,7 +533,9 @@
     const {start,frames,channels}=plan, maxRPM=rpmEstimate(p), random=rng32();
     const powerAlpha=1-Math.exp(-1/(FS*p.response/1000)),envAlpha=1-Math.exp(-1/(FS*.025));
     // A/B synthesis mode only: do not change the wash envelope or detector.
-    const irregular=options.flutter==='irregular', flutterRandom=rng32(671623);
+    const irregular=options.flutter==='irregular', fc=options.flutter==='fc', flutterRandom=rng32(671623);
+    const fcRandom=rng32(903127), correctionAlpha=1-Math.exp(-1/(FS*.006));
+    const fcStates=Array.from({length:4},()=>({left:0,target:0,value:0}));
     const burstSmoothing=1-Math.exp(-1/(FS*.035));
     const jitterSmoothing=1-Math.exp(-1/(FS*.012));
     const harmonics=[1,p.blades,2*p.blades,3*p.blades,4*p.blades,7,14];
@@ -480,6 +576,15 @@
           turbulence=washTrace[wi]+(washTrace[Math.min(wi+1,washTrace.length-1)]-washTrace[wi])*(wx-wi);
         }
         let l=0,rr=0;
+        const fcActive=fc&&turbulence>0&&env>0.00001;
+        let fcMean=0,fcMax=1;
+        if(fcActive){
+          for(const state of fcStates){
+            if(state.left--<=0){state.target=fcRandom()*2-1;state.left=Math.round(FS*(.012+fcRandom()*.032));}
+            state.value+=(state.target-state.value)*correctionAlpha;fcMean+=state.value/4;
+          }
+          for(const state of fcStates)fcMax=Math.max(fcMax,Math.abs(state.value-fcMean)/1.2);
+        }else if(fc){for(const state of fcStates){state.left=0;state.target=0;state.value=0;}}
         if(env>0.00001){
           for(let i=0;i<4;i++){
             const m=motors[i],cmd=clamp(th+mix*(.19*(m.m[0]*r+m.m[1]*q)+.12*m.m[2]*y),0,1);
@@ -504,7 +609,12 @@
               ampMod=rough*m.burst*(.10*Math.sin(m.washPhase+.9)+3.2*m.jitter);
               noiseBoost=3*m.burst;
             }
-            const rpm=(p.idle+(maxRPM-p.idle)*Math.pow(m.power,.72))*(1+(i-1.5)*.009+rough*flutter);
+            const local=fc?clamp(rough/.64,0,1):0;
+            if(fc){flutter+=local*1.15*m.rough;ampMod+=local*rough*.85*m.rough;}
+            // Independent, common-mode-removed motor corrections reproduce
+            // the approved flutter experiment without changing mean RPM.
+            const fcCorrection=fcActive?rough*.22*(fcStates[i].value-fcMean)/fcMax:0;
+            const rpm=(p.idle+(maxRPM-p.idle)*Math.pow(m.power,.72))*(1+(i-1.5)*.009+rough*flutter+fcCorrection);
             const hz=rpm/60;m.phase=(m.phase+TAU*hz/FS)%TAU;
             let tone=0;
             for(let h=0;h<harmonics.length;h++){
@@ -550,6 +660,6 @@
       s+='2026-01-01,'+stamp+','+[Math.round(1500+r*512),Math.round(1500+q*512),Math.round(988+th*1024),Math.round(1500+y*512),2012].join(',')+'\n';
     }return s;
   }
-  const api={FS,MAX_SECONDS,DEFAULT,DEFAULT_MAP,profile,rpmEstimate,parseCSV,autoMap,prepare,analyzeFlight,cameraAssist,parseMarkers,feedbackPlan,reviewedPredictions,trainingRecord,renderPlan,synthesize,wavHeader,demoCSV};
+  const api={FS,MAX_SECONDS,DEFAULT,DEFAULT_MAP,profile,rpmEstimate,parseCSV,autoMap,prepare,analyzeFlight,cameraAssist,refineMotion,parseMarkers,feedbackPlan,reviewedPredictions,trainingRecord,renderPlan,synthesize,wavHeader,demoCSV};
   if(typeof module!=='undefined'&&module.exports)module.exports=api;else root.RotorSound=api;
 })(typeof self!=='undefined'?self:globalThis);

@@ -31,7 +31,7 @@ function createApp(initial={},cameraResponse=null){
 (async()=>{
  const app=createApp(),{entries:e,storage,context,downloads,blobs}=app;
  assert.equal(Number(e.offset.value),0,'new installation starts at zero');
- assert.equal(e.washFlutter.value,'classic');
+ assert.equal(e.washFlutter.value,'fc');
  assert.equal(e.render.disabled,true);
  e.seekerOffset.click();
  assert.equal(Number(e.offset.value),1040);
@@ -61,11 +61,11 @@ function createApp(initial={},cameraResponse=null){
  assert.equal(e.confirmedWash.value,'');
  assert.equal(e.reviewedWash.checked,false);
  e.washFlutter.value='irregular';e.washFlutter.fire('change');
- assert.equal(JSON.parse(storage.get('rotorsound.flutter.v1')),'irregular');
+ assert.equal(JSON.parse(storage.get('rotorsound.flutter.v2')),'irregular');
  e.duration.value='3';e.duration.fire('input');e.confirmedWash.value='1.2';e.confirmedWash.fire('input');e.feedbackAssist.value='exact';e.feedbackAssist.fire('change');
  e.exportTraining.click();
  const payload=JSON.parse(await blobs.get(downloads.at(-1).url).text());
- assert.equal(payload.engineVersion,'0.5.0');assert.equal(payload.rendering.flutter,'irregular');
+ assert.equal(payload.engineVersion,'0.6.0');assert.equal(payload.rendering.flutter,'irregular');
  assert.deepEqual(payload.annotations.confirmed,[1.2]);
  e.render.click();
  await new Promise(r=>setTimeout(r,1000));
