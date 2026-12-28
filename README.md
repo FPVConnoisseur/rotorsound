@@ -6,7 +6,7 @@
 
 RotorSound is a free-to-access, mobile-friendly web app that converts EdgeTX radio stick logs into a synchronized audio track for your flight videos. It is designed for pilots whose onboard camera does not record usable audio, or who want a clean motor soundtrack to mix beneath music.
 
-**Current version: v0.6.0 (experimental).** No account, Blackbox recording or audio samples required. Flight logs are processed on your device, not uploaded to a server.
+**Current version: v0.6.1 (experimental).** No account, Blackbox recording or audio samples required. Flight logs are processed on your device, not uploaded to a server.
 
 ### Features
 
@@ -169,3 +169,10 @@ RotorSound is an early-stage project. Feedback from pilots flying different airc
 - Training exports include visual-motion features when available; no raw frames.
 - Adjusted mobile header for safe-area insets. Existing saved aircraft profiles and manual alignment remain intact.
 - Tested against synthetic regression cases and a limited number of real flights. Mobile video-decoder compatibility and generalization need further field testing.
+
+## v0.6.1 maintenance release
+
+- Camera and optical-flow evidence require at least 30 eligible quiet samples at the 50 Hz analysis rate (0.6 seconds total) before changing a prop wash prediction. Sources without a baseline are ignored; automatic mode uses recovery detection if neither source qualifies. Video matching and automatic synchronization remain independent.
+- Existing audio texture, noise thresholds and suppression factors for qualified sources are unchanged. The quiet baseline is still a heuristic, not a calibrated measure of turbulence.
+- Expanded regression coverage for insufficient baselines, mixed evidence, pixel tracking and real synthetic H.264 MP4 sample indexing.
+- CI runs on pull requests, pushes to main and manual dispatches; intermediate commits on release branches no longer generate transient failure notifications.
