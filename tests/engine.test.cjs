@@ -117,7 +117,7 @@ assert.deepEqual(R.analyzeFlight(steadyDescent,{flutter:'classic'}).events,R.ana
 const dryClassic=R.synthesize(steadyDescent,{...abSettings,wash:0},.5,()=>{},{flutter:'classic'});
 const dryIrregular=R.synthesize(steadyDescent,{...abSettings,wash:0},.5,()=>{},{flutter:'irregular'});
 assert.equal(Buffer.compare(Buffer.from(dryClassic.chunks[0]),Buffer.from(dryIrregular.chunks[0])),0);
-assert.equal(record.engineVersion,'0.5.0');
+assert.equal(record.engineVersion,'0.6.0');
 console.log('v0.4 steady-descent, timing, negative feedback, export and DSP tests passed.');
 const file=process.argv[2];
 if(file){
