@@ -65,7 +65,7 @@ function createApp(initial={},cameraResponse=null){
  e.duration.value='3';e.duration.fire('input');e.confirmedWash.value='1.2';e.confirmedWash.fire('input');e.feedbackAssist.value='exact';e.feedbackAssist.fire('change');
  e.exportTraining.click();
  const payload=JSON.parse(await blobs.get(downloads.at(-1).url).text());
- assert.equal(payload.engineVersion,'0.6.0');assert.equal(payload.rendering.flutter,'irregular');
+ assert.equal(payload.engineVersion,'0.6.1');assert.equal(payload.rendering.flutter,'irregular');
  assert.deepEqual(payload.annotations.confirmed,[1.2]);
  e.render.click();
  await new Promise(r=>setTimeout(r,1000));
