@@ -1,4 +1,4 @@
-importScripts('camera.js?v=0.6.0','flow.js?v=0.6.0');
+importScripts('camera.js?v=0.6.1','flow.js?v=0.6.1');
 let tracker=null,frames=0;
 const delay=ms=>new Promise(r=>setTimeout(r,ms));
 function dimensions(w,h){const width=RotorFlow.WIDTH,height=Math.max(96,Math.round(width*h/w/2)*2);if(height>640)throw Error('Unsupported video aspect ratio.');return [width,height];}

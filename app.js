@@ -183,7 +183,8 @@ function showWashStatus(){
  if(!flightAnalysis){el.textContent='Prop wash is estimated automatically from your flight log.';return;}
  const a=flightAnalysis;
  const count=a.events.length, source=a.source==='steady'?'estimated from steady flight':'conservative estimate';
- el.textContent='Auto reference: '+Math.round(a.reference*100)+'% throttle ('+source+'). '+count+' automatic '+(count===1?'event':'events')+(visualMatch?.ok?' · Video-assisted':cameraMatch?.ok?' · Camera-assisted':'')+(a.cameraAssisted?.length?' ('+a.cameraAssisted.length+' corroborated)':'')+(detector==='continuous'?' · Experimental, not trained':'')+(p.wash===0?' · Effect off.':'.');
+ const motion=a.motionSources?.visual?' · Video-assisted':a.motionSources?.camera||a.cameraAssisted?' · Camera-assisted':(visualMatch?.ok||cameraMatch?.ok)?' · Motion evidence unavailable':'';
+ el.textContent='Auto reference: '+Math.round(a.reference*100)+'% throttle ('+source+'). '+count+' automatic '+(count===1?'event':'events')+motion+(a.cameraAssisted?.length?' ('+a.cameraAssisted.length+' corroborated)':'')+(detector==='continuous'?' · Experimental, not trained':'')+(p.wash===0?' · Effect off.':'.');
 }
 function reprepare(){
  if(!log)return;
@@ -254,7 +255,7 @@ function startCameraMatch(){
  recomputeAnalysis();
  if(!cameraFiles.length||!data?.armed||demoFlight){cameraIgnored=cameraFiles.map(f=>({name:f.name,reason:'Import a real, armed radio flight log first.'}));showCamera();invalidate();return;}
  cameraBusy=true;const token=++cameraToken;showCamera();cameraStatus('Reading camera motion locally…');$('cameraFilesInfo').textContent='Checking flight duration and maneuvers.';invalidate();
- try{cameraWorker=new Worker('./camera-worker.js?v=0.6.0');
+ try{cameraWorker=new Worker('./camera-worker.js?v=0.6.1');
   cameraWorker.onmessage=e=>{if(token!==cameraToken)return;const msg=e.data;
    if(msg.type==='progress'){cameraStatus('Checking camera motion… '+Math.round(msg.progress*100)+'%');return;}
    if(msg.type!=='done')return;stopCameraMatch();cameraMatch=msg.match;cameraIgnored=msg.ignored||[];
@@ -328,7 +329,7 @@ function startVisual(){
    if(m.match.ok)accept(m.match);else fail(m.match.reason||'No reliable radio/video match.');
   }
  }
- try{visualWorker=new Worker('./flow-worker.js?v=0.6.0');visualWorker.onmessage=receive;visualWorker.onerror=()=>fail('Video analysis could not run in this browser.');watchdog(45000);visualWorker.postMessage({type:'decode',file});}
+ try{visualWorker=new Worker('./flow-worker.js?v=0.6.1');visualWorker.onmessage=receive;visualWorker.onerror=()=>fail('Video analysis could not run in this browser.');watchdog(45000);visualWorker.postMessage({type:'decode',file});}
  catch(e){fail(e.message);}
 }
 $('analyzeVideo').addEventListener('click',()=>{
@@ -492,7 +493,7 @@ $('render').addEventListener('click',()=>{
  let dur,opts;try{dur=readDuration();R.renderPlan(data,p,dur);opts=readFeedback();}catch(e){status('renderError',e.message,true);return;}
  invalidate();setBusy(true);$('renderStatus').hidden=false;$('progress').value=0;$('progressText').textContent='Synthesizing four motors…';$('progressPct').textContent='0%';const token=++renderToken;
  try{
-  worker=new Worker('./worker.js?v=0.6.0');
+  worker=new Worker('./worker.js?v=0.6.1');
   worker.onmessage=e=>{
    if(token!==renderToken)return;
    const msg=e.data;

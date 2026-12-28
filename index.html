@@ -11,13 +11,13 @@
 <link rel="manifest" href="./manifest.webmanifest">
 <link rel="icon" type="image/png" href="./icons/icon-192.png">
 <link rel="apple-touch-icon" href="./icons/icon-192.png">
-<link rel="stylesheet" href="./style.css?v=0.6.0">
-<script src="./engine.js?v=0.6.0" defer></script><script src="./app.js?v=0.6.0" defer></script>
+<link rel="stylesheet" href="./style.css?v=0.6.1">
+<script src="./engine.js?v=0.6.1" defer></script><script src="./app.js?v=0.6.1" defer></script>
 </head>
 <body>
 <header class="topbar">
  <div class="brand"><div class="mark" aria-hidden="true"><span></span><span></span><span></span><span></span><i></i></div><div><h1>Rotor<span>Sound</span></h1><div class="tag">FPV FLIGHT AUDIO</div></div></div>
- <div class="version">v0.6.0 <span class="dot"></span><span id="onlineState">Local</span></div>
+ <div class="version">v0.6.1 <span class="dot"></span><span id="onlineState">Local</span></div>
 </header>
 <main class="shell">
  <section class="intro"><div><h2>Bring your flight to life.</h2><p>Create motor and propeller audio from radio stick logs.</p></div><button class="plain" id="helpBtn" aria-expanded="false">How to use <span aria-hidden="true">↗</span></button></section>
@@ -89,7 +89,7 @@
    <div class="rpm"><div><span>Estimated loaded max</span><strong id="rpmValue">32,250 <small>RPM</small></strong></div><div><span>Blade-pass frequency</span><strong id="bpf">1,613 <small>Hz</small></strong></div></div>
    <p class="hint">Estimated, not measured. Adjust RPM trim to match the sound of your drone.</p>
   </section>
-  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.6.0 engine</span></div><div id="soundSliders" class="sliders"></div><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><label class="detector-label">Automatic prop wash detector<select id="washDetector"><option value="auto">Automatic (recommended)</option><option value="recovery">Recovery only</option><option value="continuous">Continuous · experimental</option></select></label><label class="detector-label">Prop wash sound<select id="washFlutter"><option value="fc">Motor corrections (v0.6)</option><option value="classic">Classic</option><option value="irregular">Irregular bursts</option></select></label><p class="hint">Automatic uses recovery detection with sticks alone and considers powered descent with a matched video or camera motion track. Video motion only refines existing candidates; it cannot prove turbulence.</p></details></section>
+  <section class="panel tuning" aria-labelledby="soundTitle"><div class="section-head"><h3 id="soundTitle">Sound tuning</h3><span class="subtle">v0.6.1 engine</span></div><div id="soundSliders" class="sliders"></div><p id="washStatus" class="hint">Prop wash is estimated automatically from your flight log.</p><details><summary>Advanced settings</summary><div id="advancedSliders" class="sliders"></div><label class="detector-label">Automatic prop wash detector<select id="washDetector"><option value="auto">Automatic (recommended)</option><option value="recovery">Recovery only</option><option value="continuous">Continuous · experimental</option></select></label><label class="detector-label">Prop wash sound<select id="washFlutter"><option value="fc">Motor corrections (v0.6)</option><option value="classic">Classic</option><option value="irregular">Irregular bursts</option></select></label><p class="hint">Automatic uses recovery detection with sticks alone and considers powered descent with a matched video or camera motion track. Video motion only refines existing candidates; it cannot prove turbulence.</p></details></section>
  </aside>
  </div>
  <footer><span><span class="dot"></span> Processing happens on your device</span><span id="offlineStatus">Offline support available on HTTPS</span></footer>

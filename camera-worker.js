@@ -1,4 +1,4 @@
-importScripts('camera.js?v=0.6.0');
+importScripts('camera.js?v=0.6.1');
 self.onmessage=async e=>{
  const {files,data}=e.data,matched=[],ignored=[];
  for(let i=0;i<files.length;i++){

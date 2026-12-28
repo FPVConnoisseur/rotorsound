@@ -2,6 +2,7 @@
 (function (root) {
   'use strict';
   const FS = 48000, MAX_SECONDS = 1200, TAU = 2 * Math.PI;
+  const MIN_QUIET_SAMPLES = 30; // 0.6 s of eligible samples at the 50 Hz analysis rate
   const clamp=(n,lo,hi)=>Math.max(lo,Math.min(hi,n));
   const num=(v, fallback, lo, hi)=>Number.isFinite(Number(v))&&v!==''&&v!==null?clamp(Number(v),lo,hi):fallback;
   const DEFAULT = Object.freeze({name:'Seeker 3 · trial',cells:4,chem:'lipo',kv:4000,diam:3,pitch:3,blades:3,idle:4200,rpmScale:100,motor:50,air:65,wash:65,response:35,mix:100,offset:0,stereo:true});
@@ -275,6 +276,7 @@
     }
     // Conservative engineering starting points, NOT fitted thresholds. Use a
     // flight-specific noise floor and require a persistent corroborating burst.
+    if(quiet.length<MIN_QUIET_SAMPLES)return base;
     const floor=Math.max(6,2.8*quantile(quiet,.5)),wash=Float32Array.from(base.wash),changed=new Uint8Array(n),overlay=new Float32Array(n),assisted=[];
     for(const event of base.events){
       const a=Math.max(0,Math.floor((event.start-.35)*rate)),b=Math.min(n-1,Math.ceil((event.end+.25)*rate));let peak=-1;
@@ -336,11 +338,15 @@
         valid[i]=1;values[i]=val*gate;
         if(trace.motion[i]<.16&&slow<70&&base.wash[i]<.055&&trace.throttle[i]>.12&&trace.throttle[i]<.8)quiet.push(values[i]);
       }
-      // Unknown or unreliable quiet reference never acts as a negative.
+      // A noise floor without enough quiet observations is not a valid
+      // calibration. Exclude this source from positive AND negative evidence.
+      if(quiet.length<MIN_QUIET_SAMPLES)return null;
       const floor=Math.max(visual ? .010 : 6,(visual?2.0:2.8)*quantile(quiet,.5));
       return {values,valid,floor,quiet:quiet.length,visual};
     }
-    const g=sample(cm,false),v=sample(vm,true),wash=Float32Array.from(base.wash),assisted=[];
+    const g=sample(cm,false),v=sample(vm,true);
+    if(!g&&!v)return base;
+    const wash=Float32Array.from(base.wash),assisted=[];
     // Nearby powered descent/catch candidates may describe one physical event.
     const groups=[];
     for(const e of base.events){
@@ -386,7 +392,7 @@
         // Silence is only tentative negative evidence, and only when a
         // properly matched signal is valid across the event. Never delete a
         // candidate due to missing data. Strong turns can invalidate it.
-        const factor=hasVisual/len>.75&&v.quiet>=30?(hasGyro/len>.75 ? .45 : .62) : hasGyro/len>.75&&g.quiet>=30 ? .72 : 1;
+        const factor=hasVisual/len>.75&&v.quiet>=MIN_QUIET_SAMPLES?(hasGyro/len>.75 ? .45 : .62) : hasGyro/len>.75&&g.quiet>=MIN_QUIET_SAMPLES ? .72 : 1;
         for(let i=a;i<=b;i++){const edge=clamp(Math.min(i-a,b-i)/(rate*.12),0,1);if(coverage[i-a])wash[i]*=1-(1-factor)*edge;}
       }
     }
@@ -398,8 +404,15 @@
     // source enables powered-descent candidates and evidence-shaped timing.
     const mode=options.mode==='auto'?(options.cameraMatch?.ok||options.visualMatch?.ok?'continuous':'recovery'):options.mode;
     const base=analyzeStickFlight(data,{...options,mode});
-    if(options.mode==='auto'||options.mode==='continuous'||options.visualMatch?.ok)
-      return refineMotion(data,base,options);
+    if(options.mode==='auto'||options.mode==='continuous'||options.visualMatch?.ok){
+      const refined=refineMotion(data,base,options);
+      // A matched recording can still lack usable quiet reference samples.
+      // In automatic mode preserve the conservative radio-only detector if
+      // neither source can participate; keep explicit continuous mode intact.
+      if(options.mode==='auto'&&mode==='continuous'&&refined===base)
+        return {...analyzeStickFlight(data,{...options,mode:'recovery'}),motionSources:{camera:false,visual:false}};
+      return refined;
+    }
     return options.cameraMatch?cameraAssist(data,base,{...options.cameraMatch,offsetMs:options.offsetMs??options.cameraMatch.offsetMs}):base;
   }
   // User marks video-relative times. Accept seconds or m:ss(.sss) and reject
@@ -499,13 +512,13 @@
     // CSV's calendar time, GPS, radio serial or unrelated telemetry.
     const range=[displayStart,Math.max(displayStart,displayEnd)];
     const review=reviewedPredictions(automatic,{...options,offsetMs:Math.round(start*1000)},range);
-    return {format:'RotorSound-training',version:1,engineVersion:'0.6.0',
+    return {format:'RotorSound-training',version:1,engineVersion:'0.6.1',
       source:options.demo?'synthetic-demo':'user-flight',profile:profile(settings),mapping:{...mapping},
       log:{duration:data.duration,sampleRate:data.rate,columns:['logSeconds','throttle','roll','pitch','yaw','armed'],
         samples:Array.from(data.times,(t,i)=>[t,data.throttle[i],data.roll[i],data.pitch[i],data.yaw[i],data.arm[i]>0?1:0])},
       annotations:{timebase:'video-seconds',offsetMs:Math.round(start*1000),reviewed:!!options.reviewed,
         reviewRangeVideo:range,confirmed:[...(options.confirmed||[])],rejected:[...(options.rejected||[])],inferredRejected:review.inferredRejected,uncertainPredictions:review.uncertain},
-      automatic:{detector:automatic.detector,reference:automatic.reference,source:automatic.source,confidence:automatic.confidence,events:automatic.events,...(automatic.stickOnlyEvents?{stickOnlyEvents:automatic.stickOnlyEvents,cameraAssisted:automatic.cameraAssisted}:{})},
+      automatic:{detector:automatic.detector,reference:automatic.reference,source:automatic.source,confidence:automatic.confidence,events:automatic.events,...(automatic.motionSources?{motionSources:automatic.motionSources}:{}),...(automatic.stickOnlyEvents?{stickOnlyEvents:automatic.stickOnlyEvents,cameraAssisted:automatic.cameraAssisted}:{})},
       ...(options.cameraMatch?.ok?{camera:{model:options.cameraMatch.camera.model,offsetMs:options.cameraMatch.offsetMs,score:options.cameraMatch.score,duration:options.cameraMatch.camera.duration,rate:10,columns:['videoSeconds','oscillationDegPerSec','rotationDegPerSec','usable'],samples:Array.from({length:Math.floor(options.cameraMatch.camera.jitter.length/5)},(_,i)=>[i/10,options.cameraMatch.camera.jitter[i*5],options.cameraMatch.camera.motion[i*5],options.cameraMatch.camera.usable[i*5]])}}:{}),
       ...(options.visualMatch?.ok?{visual:{model:'Optical flow (experimental)',offsetMs:options.visualMatch.offsetMs,score:options.visualMatch.score,duration:options.visualMatch.camera.duration,rate:10,columns:['videoSeconds','relativeMotionScore','slowMotionProxy','usable'],samples:Array.from({length:Math.floor(options.visualMatch.camera.score.length/5)},(_,i)=>[i/10,options.visualMatch.camera.score[i*5],options.visualMatch.camera.motion[i*5],options.visualMatch.camera.usable[i*5]])}}:{}),
       rendering:{flutter:options.flutter==='fc'?'fc':options.flutter==='irregular'?'irregular':'classic',assist:feedback.assist,applied:feedback.applied,events:feedback.events}
