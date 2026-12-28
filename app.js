@@ -1,6 +1,6 @@
 'use strict';
 const R=window.RotorSound,$=id=>document.getElementById(id);
-const STORAGE='rotorsound.profiles.v1',DRAFT='rotorsound.draft.v1',SYNC='rotorsound.cameraOffset.v1',FLUTTER='rotorsound.flutter.v1';
+const STORAGE='rotorsound.profiles.v1',DRAFT='rotorsound.draft.v1',SYNC='rotorsound.cameraOffset.v1',FLUTTER='rotorsound.flutter.v2',DETECTOR='rotorsound.detector.v2';
 const builtin={id:'seeker-trial',builtIn:true,settings:{...R.DEFAULT},mapping:{...R.DEFAULT_MAP}};
 const builtin2={id:'generic',builtIn:true,settings:{...R.DEFAULT,name:'Generic 5-inch · trial',cells:6,kv:1900,diam:5,pitch:4,blades:3,idle:2500,offset:0},mapping:{...R.DEFAULT_MAP}};
 const builtins=[builtin,builtin2];
@@ -10,6 +10,7 @@ let storageWorks=true,dirty=false;
 let appliedAnalysis=null,feedbackOptions=null,feedbackInvalid=false,demoFlight=false;
 let cameraFiles=[],cameraMatch=null,cameraWorker=null,cameraToken=0,importToken=0,cameraBusy=false,autoOffset=false,manualOffset=0;
 let cameraIgnored=[];
+let visualMatch=null,visualWorker=null,visualBusy=false,visualToken=0,visualNotice='',visualVideo=null,visualURL=null,visualTimer=null;
 // A manual edit wins for this flight, including while a match is in progress.
 let manualSyncOverride=false,preparedLog=null,preparedMapKey=null;
 const controls={};
@@ -42,9 +43,9 @@ const legacyOffset=draft?.settings?.offset;
 p=R.profile({...p,offset:typeof savedOffset==='number'?savedOffset:(typeof legacyOffset==='number'?legacyOffset:0)});
 if(typeof savedOffset!=='number'&&typeof legacyOffset==='number')saveJSON(SYNC,p.offset);
 manualOffset=p.offset;
-let flutter=loadJSON(FLUTTER)==='irregular'?'irregular':'classic';
+let flutter=['classic','irregular','fc'].includes(loadJSON(FLUTTER))?loadJSON(FLUTTER):'fc';
 $('washFlutter').value=flutter;
-let detector=loadJSON('rotorsound.detector.v1')==='continuous'?'continuous':'recovery';
+let detector=['auto','recovery','continuous'].includes(loadJSON(DETECTOR))?loadJSON(DETECTOR):'auto';
 $('washDetector').value=detector;
 function persistDraft(){
  saveJSON(SYNC,manualOffset);
@@ -67,7 +68,7 @@ function invalidate(){
 }
 function settingChanged(key,value){
  if(key==='offset'&&p.offset!==value)$('reviewedWash').checked=false;
- p=R.profile({...p,[key]:value});if(key==='offset'){manualOffset=p.offset;autoOffset=false;manualSyncOverride=true;showCamera();}if(key!=='offset')dirty=true;persistDraft();profileOptions();syncSettings();invalidate();
+ p=R.profile({...p,[key]:value});if(key==='offset'){manualOffset=p.offset;autoOffset=false;manualSyncOverride=true;recomputeAnalysis();showCamera();}if(key!=='offset')dirty=true;persistDraft();profileOptions();syncSettings();invalidate();
 }
 function makeSegments(id,values,key){
  const el=$(id);for(const [v,label] of values){const b=document.createElement('button');b.type='button';b.textContent=label;b.dataset.value=String(v);b.addEventListener('click',()=>settingChanged(key,v));el.append(b);}
@@ -175,12 +176,14 @@ function setMapControls(preserve){
  }
  $('map-armHigh').value=String(map.armHigh);for(const k of ['low','mid','high'])$('map-'+k).value=map[k];
 }
+function analysisOptions(){return {mode:detector,offsetMs:p.offset,cameraMatch,visualMatch};}
+function recomputeAnalysis(){flightAnalysis=data?.armed?R.analyzeFlight(data,analysisOptions()):null;}
 function showWashStatus(){
  const el=$('washStatus');
  if(!flightAnalysis){el.textContent='Prop wash is estimated automatically from your flight log.';return;}
  const a=flightAnalysis;
  const count=a.events.length, source=a.source==='steady'?'estimated from steady flight':'conservative estimate';
- el.textContent='Auto reference: '+Math.round(a.reference*100)+'% throttle ('+source+'). '+count+' automatic '+(count===1?'event':'events')+(cameraMatch?.ok?' · Camera-assisted ('+(a.cameraAssisted?.length||0)+' corroborated)':'')+(detector==='continuous'?' · Experimental, not trained':'')+(p.wash===0?' · Effect off.':'.');
+ el.textContent='Auto reference: '+Math.round(a.reference*100)+'% throttle ('+source+'). '+count+' automatic '+(count===1?'event':'events')+(visualMatch?.ok?' · Video-assisted':cameraMatch?.ok?' · Camera-assisted':'')+(a.cameraAssisted?.length?' ('+a.cameraAssisted.length+' corroborated)':'')+(detector==='continuous'?' · Experimental, not trained':'')+(p.wash===0?' · Effect off.':'.');
 }
 function reprepare(){
  if(!log)return;
@@ -189,7 +192,7 @@ function reprepare(){
  if(data&&log===preparedLog&&mapKey===preparedMapKey){invalidate();return;}
  preparedLog=log;preparedMapKey=mapKey;
  try{
-  data=R.prepare(log,map);flightAnalysis=data.armed?R.analyzeFlight(data,{mode:detector}):null;status('logMsg',data.warnings.join('\n'));$('mappingStatus').textContent=data.armed?'Mapped':'Check arm';
+  data=R.prepare(log,map);recomputeAnalysis();status('logMsg',data.warnings.join('\n'));$('mappingStatus').textContent=data.armed?'Mapped':'Check arm';
   $('flightState').textContent=data.armed?'Log loaded':'Check arm mapping';
  }catch(e){data=null;flightAnalysis=null;status('logMsg',e.message,true);$('mappingStatus').textContent='Check mapping';}
  if(cameraFiles.length){startCameraMatch();}else invalidate();
@@ -201,37 +204,137 @@ for(const k of ['roll','pitch','throttle','yaw','arm','armHigh','low','mid','hig
 }
 $('resetMap').addEventListener('click',()=>{map=R.autoMap(log);setMapControls(false);dirty=true;persistDraft();profileOptions();reprepare();});
 function cameraStatus(message='',error=false){status('cameraMsg',message,error);}
+function matchedCamera(){return cameraMatch||visualMatch;}
+function visualFile(){
+ if(cameraMatch){return cameraFiles[cameraMatch.fileIndex]||cameraFiles.find(f=>f.name===cameraMatch.name)||null;}
+ return cameraFiles.length===1?cameraFiles[0]:null;
+}
 function showCamera(){
- $('removeCamera').hidden=!cameraFiles.length&&!cameraMatch;
- $('duration').placeholder=cameraMatch?'Auto · '+cameraMatch.camera.duration.toFixed(2)+'s':'Auto';
- $('autoSync').hidden=!cameraMatch||autoOffset;
- if(cameraBusy)return;
- if(cameraMatch){const m=cameraMatch,number=m.offsetMs>=0?'+'+m.offsetMs:String(m.offsetMs);
-  cameraStatus('Camera matched · '+number+' ms'+(autoOffset?' auto sync':' suggested sync (manual offset active)')+' · '+m.camera.duration.toFixed(2)+'s. '+(cameraIgnored.length?cameraIgnored.length+' other file(s) not used.':''));
-  $('cameraFilesInfo').textContent=m.name+(cameraIgnored.length?' · '+cameraIgnored.map(x=>x.name+': '+x.reason).join(' · '):'');
- }else if(cameraFiles.length){cameraStatus('Camera not used. '+(cameraIgnored[0]?.reason||'No reliable motion match. Using the radio log only.'),true);$('cameraFilesInfo').textContent=cameraIgnored.map(x=>x.name+': '+x.reason).join(' · ');}
- else{cameraStatus('');$('cameraFilesInfo').textContent='';}
+ const m=matchedCamera();
+ $('removeCamera').hidden=!cameraFiles.length&&!m;
+ $('duration').placeholder=m?'Auto · '+m.camera.duration.toFixed(2)+'s':'Auto';
+ $('autoSync').hidden=!m||autoOffset;
+ $('analyzeVideo').hidden=!data?.armed||demoFlight||!cameraFiles.length;
+ $('analyzeVideo').disabled=cameraBusy||!visualFile();
+ $('analyzeVideo').textContent=visualBusy?'Cancel video analysis':visualMatch?'Reanalyze video motion':'Analyze video motion (experimental)';
+ if(cameraBusy||visualBusy)return;
+ if(m){const number=m.offsetMs>=0?'+'+m.offsetMs:String(m.offsetMs);
+  cameraStatus((cameraMatch?'Camera matched':'Video matched')+' · '+number+' ms'+(autoOffset?' auto sync':' suggested sync (manual offset active)')+' · '+m.camera.duration.toFixed(2)+'s. '+(visualMatch?'Video motion analyzed. ':visualNotice?visualNotice+' ':'')+(cameraIgnored.length&&cameraMatch?cameraIgnored.length+' other file(s) not used.':''));
+  $('cameraFilesInfo').textContent=m.name+(cameraIgnored.length&&cameraMatch?' · '+cameraIgnored.map(x=>x.name+': '+x.reason).join(' · '):'');
+ }else if(cameraFiles.length){
+  cameraStatus('Camera not used. '+(visualNotice||cameraIgnored[0]?.reason||'No reliable motion match. Using the radio log only.')+(!visualFile()?' Select one video to try visual analysis.':''),true);
+  $('cameraFilesInfo').textContent=cameraIgnored.map(x=>x.name+': '+x.reason).join(' · ');
+ }else{cameraStatus('');$('cameraFilesInfo').textContent='';}
 }
 function stopCameraMatch(){cameraToken++;if(cameraWorker){cameraWorker.terminate();cameraWorker=null;}cameraBusy=false;}
-function clearCamera(restore=true){stopCameraMatch();cameraFiles=[];cameraMatch=null;cameraIgnored=[];if(restore&&autoOffset){p=R.profile({...p,offset:manualOffset});syncSettings();}autoOffset=false;showCamera();}
-function useAutoOffset(){if(!cameraMatch)return;manualSyncOverride=false;autoOffset=true;if(p.offset!==cameraMatch.offsetMs)$('reviewedWash').checked=false;p=R.profile({...p,offset:cameraMatch.offsetMs});syncSettings();showCamera();}
+function releaseVideo(){
+ if(visualVideo){visualVideo.pause();visualVideo.removeAttribute('src');visualVideo.load();visualVideo.remove();visualVideo=null;}
+ if(visualURL){URL.revokeObjectURL(visualURL);visualURL=null;}
+}
+function stopVisual(clear=true){
+ visualToken++;if(visualWorker){visualWorker.terminate();visualWorker=null;}
+ clearTimeout(visualTimer);releaseVideo();visualBusy=false;
+ if(clear){visualMatch=null;visualNotice='';}
+}
+function clearCamera(restore=true){
+ stopCameraMatch();stopVisual();cameraFiles=[];cameraMatch=null;cameraIgnored=[];
+ if(restore&&autoOffset){p=R.profile({...p,offset:manualOffset});syncSettings();}
+ autoOffset=false;showCamera();
+}
+function useAutoOffset(){
+ const m=matchedCamera();if(!m)return;
+ manualSyncOverride=false;autoOffset=true;if(p.offset!==m.offsetMs)$('reviewedWash').checked=false;
+ p=R.profile({...p,offset:m.offsetMs});syncSettings();recomputeAnalysis();showCamera();
+}
 $('autoSync').addEventListener('click',()=>{useAutoOffset();invalidate();});
-$('removeCamera').addEventListener('click',()=>{clearCamera();if(data?.armed)flightAnalysis=R.analyzeFlight(data,{mode:detector});$('reviewedWash').checked=false;invalidate();});
+$('removeCamera').addEventListener('click',()=>{clearCamera();recomputeAnalysis();$('reviewedWash').checked=false;invalidate();});
 function startCameraMatch(){
- stopCameraMatch();cameraMatch=null;cameraIgnored=[];if(data?.armed)flightAnalysis=R.analyzeFlight(data,{mode:detector});if(autoOffset){p=R.profile({...p,offset:manualOffset});autoOffset=false;syncSettings();}
+ stopCameraMatch();stopVisual();cameraMatch=null;cameraIgnored=[];
+ if(autoOffset){p=R.profile({...p,offset:manualOffset});autoOffset=false;syncSettings();}
+ recomputeAnalysis();
  if(!cameraFiles.length||!data?.armed||demoFlight){cameraIgnored=cameraFiles.map(f=>({name:f.name,reason:'Import a real, armed radio flight log first.'}));showCamera();invalidate();return;}
  cameraBusy=true;const token=++cameraToken;showCamera();cameraStatus('Reading camera motion locally…');$('cameraFilesInfo').textContent='Checking flight duration and maneuvers.';invalidate();
- try{cameraWorker=new Worker('./camera-worker.js?v=0.5.0');
+ try{cameraWorker=new Worker('./camera-worker.js?v=0.6.0');
   cameraWorker.onmessage=e=>{if(token!==cameraToken)return;const msg=e.data;
    if(msg.type==='progress'){cameraStatus('Checking camera motion… '+Math.round(msg.progress*100)+'%');return;}
    if(msg.type!=='done')return;stopCameraMatch();cameraMatch=msg.match;cameraIgnored=msg.ignored||[];
-   if(cameraMatch){if(!manualSyncOverride)useAutoOffset();flightAnalysis=R.analyzeFlight(data,{mode:detector,cameraMatch});}else flightAnalysis=R.analyzeFlight(data,{mode:detector});
-   $('reviewedWash').checked=false;showCamera();invalidate();
+   if(cameraMatch&&!manualSyncOverride)useAutoOffset();
+   recomputeAnalysis();$('reviewedWash').checked=false;showCamera();invalidate();
   };
   cameraWorker.onerror=()=>{if(token!==cameraToken)return;stopCameraMatch();cameraIgnored=[{name:'Camera',reason:'Motion analysis could not run in this browser.'}];showCamera();invalidate();};
   cameraWorker.postMessage({files:cameraFiles,data});
  }catch(e){stopCameraMatch();cameraIgnored=[{name:'Camera',reason:'Camera analysis is unavailable. Radio-only mode still works.'}];showCamera();invalidate();}
 }
+// Video pixels stay on the device. Decode in a worker if possible; otherwise
+// sample a muted local playback at its native pace. Never queue raw frames.
+function startVisual(){
+ const file=visualFile();if(!file||cameraBusy||visualBusy||!data?.armed)return;
+ stopVisual();visualBusy=true;const token=++visualToken;
+ if(autoOffset&&!cameraMatch){autoOffset=false;p=R.profile({...p,offset:manualOffset});syncSettings();}
+ recomputeAnalysis();showCamera();cameraStatus('Analyzing video motion locally… Keep this app open.');invalidate();
+ const active=()=>visualBusy&&token===visualToken;
+ function fail(message){
+  if(!active())return;stopVisual();visualNotice='Video motion not used: '+message;recomputeAnalysis();showCamera();invalidate();
+ }
+ function accept(match){
+  if(!active())return;
+  stopVisual(false);visualMatch={...match,name:file.name};visualNotice='';
+  if(!manualSyncOverride)useAutoOffset();
+  recomputeAnalysis();$('reviewedWash').checked=false;showCamera();invalidate();
+ }
+ function watchdog(ms){clearTimeout(visualTimer);visualTimer=setTimeout(()=>fail('Analysis timed out. Try a shorter or lower-resolution original.'),ms);}
+ function playback(){
+  if(!active())return;releaseVideo();
+  try{
+   const v=document.createElement('video');visualVideo=v;
+   if(typeof v.requestVideoFrameCallback!=='function')throw Error('This browser does not provide decoded video frames.');
+   v.muted=true;v.playsInline=true;v.preload='auto';v.style.cssText='position:fixed;width:1px;height:1px;left:0;bottom:0;opacity:0.01;pointer-events:none';
+   visualURL=URL.createObjectURL(/\.lrf$/i.test(file.name)?new Blob([file],{type:'video/mp4'}):file);
+   document.body.append(v);let pending=false,ended=false;
+   v.onerror=()=>fail('This video codec could not be played.');
+   v.onloadedmetadata=()=>{
+    if(!active())return;
+    if(!Number.isFinite(v.duration)||v.duration<6||v.duration>1200||!v.videoWidth){fail('Use a complete video between 6 seconds and 20 minutes.');return;}
+    const c=document.createElement('canvas');c.width=480;c.height=Math.max(96,Math.round(480*v.videoHeight/v.videoWidth/2)*2);
+    if(c.height>640){fail('Unsupported video aspect ratio.');return;}
+    const ctx=c.getContext('2d',{willReadFrequently:true});if(!ctx){fail('Video frames are unavailable.');return;}
+    visualWorker.postMessage({type:'start',width:c.width,height:c.height});
+    visualWorker.onmessage=e=>{if(e.data.type==='frameReady'){pending=false;return;}receive(e);};
+    const frame=(_,md)=>{
+     if(!active()||ended)return;
+     try{if(!pending){ctx.drawImage(v,0,0,c.width,c.height);const rgba=ctx.getImageData(0,0,c.width,c.height).data.buffer;pending=true;visualWorker.postMessage({type:'frame',rgba,time:md.mediaTime},[rgba]);}
+      cameraStatus('Analyzing video motion · '+Math.min(99,Math.round(md.mediaTime/v.duration*100))+'% · Keep app open.');v.requestVideoFrameCallback(frame);
+     }catch(e){fail(e.message);}
+    };
+    v.onended=()=>{if(active()){ended=true;visualWorker.postMessage({type:'finish',duration:v.duration});watchdog(30000);}};
+    watchdog((v.duration+60)*1000);
+    v.requestVideoFrameCallback(frame);v.play().catch(()=>fail('Browser blocked local video playback. Try in Safari or a supported desktop browser.'));
+   };
+   v.src=visualURL;watchdog(20000);cameraStatus('Analyzing video via local playback… This may take the clip duration.');
+  }catch(e){fail(e.message);}
+ }
+ function receive(e){
+  if(!active())return;const m=e.data;
+  if(m.type==='progress'){cameraStatus('Analyzing video motion · '+Math.round(m.progress*100)+'% · Keep app open.');watchdog(45000);}
+  else if(m.type==='decodeFallback')playback();
+  else if(m.type==='error')fail(m.message);
+  else if(m.type==='done'){
+   releaseVideo();watchdog(30000);const visual=m.camera;
+   if(cameraMatch&&Math.abs(visual.duration-cameraMatch.camera.duration)<=.5){
+    accept({ok:true,score:cameraMatch.score,offsetMs:cameraMatch.offsetMs,camera:visual});return;
+   }
+   cameraStatus('Checking visual motion against the radio log…');visualWorker.postMessage({type:'match',camera:visual,data});
+  }else if(m.type==='matched'){
+   if(m.match.ok)accept(m.match);else fail(m.match.reason||'No reliable radio/video match.');
+  }
+ }
+ try{visualWorker=new Worker('./flow-worker.js?v=0.6.0');visualWorker.onmessage=receive;visualWorker.onerror=()=>fail('Video analysis could not run in this browser.');watchdog(45000);visualWorker.postMessage({type:'decode',file});}
+ catch(e){fail(e.message);}
+}
+$('analyzeVideo').addEventListener('click',()=>{
+ if(visualBusy){stopVisual();visualNotice='Video analysis cancelled.';recomputeAnalysis();showCamera();invalidate();}
+ else startVisual();
+});
 async function importFiles(files){
  const chosen=Array.from(files||[]);if(!chosen.length)return;const token=++importToken;
  const csv=chosen.filter(f=>/\.csv$/i.test(f.name)),cameras=chosen.filter(f=>/\.(mp4|lrf|mov)$/i.test(f.name));
@@ -271,7 +374,7 @@ $('stereo').addEventListener('change',()=>settingChanged('stereo',$('stereo').va
 $('duration').addEventListener('input',()=>{$('reviewedWash').checked=false;invalidate();});
 function readDuration(){
  const val=$('duration').value;
- if(val==='')return cameraMatch?.camera.duration||0;const n=Number(val);if(!Number.isFinite(n)||n<=0||n>R.MAX_SECONDS)throw new Error('Enter an output length between 0.01 and 1200 seconds, or leave blank for auto.');return n;
+ if(val==='')return matchedCamera()?.camera.duration||0;const n=Number(val);if(!Number.isFinite(n)||n<=0||n>R.MAX_SECONDS)throw new Error('Enter an output length between 0.01 and 1200 seconds, or leave blank for auto.');return n;
 }
 function resetFeedback(){
  $('confirmedWash').value='';$('rejectedWash').value='';$('reviewedWash').checked=false;status('trainingMsg','');$('predictionDetails').open=false;
@@ -280,7 +383,7 @@ function readFeedback(){
  const plan=R.renderPlan(data,p,readDuration());
  const confirmed=R.parseMarkers($('confirmedWash').value),rejected=R.parseMarkers($('rejectedWash').value);
  for(const t of [...confirmed,...rejected])if(t>plan.seconds)throw new Error('Timestamp '+t+'s is beyond the current output length.');
- return {mode:detector,flutter,assist:$('feedbackAssist').value,offsetMs:p.offset,confirmed,rejected,reviewed:$('reviewedWash').checked,duration:readDuration(),demo:demoFlight,cameraMatch};
+ return {mode:detector,flutter,assist:$('feedbackAssist').value,offsetMs:p.offset,confirmed,rejected,reviewed:$('reviewedWash').checked,duration:readDuration(),demo:demoFlight,cameraMatch,visualMatch};
 }
 function refreshFeedback(){
  appliedAnalysis=null;feedbackOptions=null;feedbackInvalid=false;
@@ -317,23 +420,23 @@ function refreshFeedback(){
    const review=R.reviewedPredictions(flightAnalysis,feedbackOptions,range);
    $('feedbackSummary').textContent+=' · '+review.inferredRejected.length+' unlisted predictions marked negative for training';
   }
-  status('feedbackError','');$('exportTraining').disabled=cameraBusy;
+  status('feedbackError','');$('exportTraining').disabled=cameraBusy||visualBusy;
  }catch(e){feedbackInvalid=true;status('feedbackError',e.message,true);$('feedbackSummary').textContent='Correct feedback timestamps before rendering or exporting.';}
 }
 $('washFlutter').addEventListener('change',()=>{
- flutter=$('washFlutter').value==='irregular'?'irregular':'classic';
+ flutter=['classic','irregular','fc'].includes($('washFlutter').value)?$('washFlutter').value:'fc';
  saveJSON(FLUTTER,flutter);
  invalidate();
 });
 $('washDetector').addEventListener('change',()=>{
- detector=$('washDetector').value;saveJSON('rotorsound.detector.v1',detector);
- if(data&&data.armed)flightAnalysis=R.analyzeFlight(data,{mode:detector,cameraMatch});
+ detector=$('washDetector').value;saveJSON(DETECTOR,detector);
+ recomputeAnalysis();
  invalidate();
 });
 for(const id of ['confirmedWash','rejectedWash','feedbackAssist'])$(id).addEventListener(id==='feedbackAssist'?'change':'input',()=>{status('trainingMsg','');invalidate();});
 $('reviewedWash').addEventListener('change',()=>{status('trainingMsg','');refreshFeedback();});
 $('exportTraining').addEventListener('click',()=>{
- if(!data||!flightAnalysis||feedbackInvalid||cameraBusy)return;
+ if(!data||!flightAnalysis||feedbackInvalid||cameraBusy||visualBusy)return;
  try{
   const opts=readFeedback(),applied=R.feedbackPlan(data,flightAnalysis,opts);
   const record=R.trainingRecord(data,p,map,flightAnalysis,applied,opts);
@@ -343,7 +446,7 @@ $('exportTraining').addEventListener('click',()=>{
  }catch(e){status('trainingMsg',e.message,true);}
 });
 function estimate(){
- $('render').disabled=busy||cameraBusy||!data||!data.armed||feedbackInvalid;
+ $('render').disabled=busy||cameraBusy||visualBusy||!data||!data.armed||feedbackInvalid;
  if(!data){$('estimate').textContent='Select a flight first.';return;}
  try{const plan=R.renderPlan(data,p,readDuration());const mb=44+plan.frames*plan.channels*2;
   $('estimate').textContent=formatExact(plan.seconds)+' · '+(mb/1e6).toFixed(1)+' MB WAV'+(plan.seconds>300?' · Long render; keep app open.':'');
@@ -381,15 +484,15 @@ function draw(){
  if(p.offset>0){const x=Math.min(w,p.offset/1000/data.duration*w);ctx.fillStyle='#ffffff20';ctx.fillRect(0,0,x,h);ctx.strokeStyle='#edf8d2';ctx.setLineDash([3,3]);ctx.beginPath();ctx.moveTo(x,0);ctx.lineTo(x,h);ctx.stroke();}
 }
 window.addEventListener('resize',draw);
-function setBusy(v){busy=v;$('cancel').hidden=!v;$('render').disabled=v||cameraBusy||!data||!data.armed||feedbackInvalid;$('render').textContent=v?'Rendering…':'✳ Generate audio';}
+function setBusy(v){busy=v;$('cancel').hidden=!v;$('render').disabled=v||cameraBusy||visualBusy||!data||!data.armed||feedbackInvalid;$('render').textContent=v?'Rendering…':'✳ Generate audio';}
 function cancelRender(show=true){renderToken++;if(worker){worker.terminate();worker=null;}setBusy(false);$('renderStatus').hidden=true;if(show)status('renderError','Render cancelled.');estimate();}
 $('cancel').addEventListener('click',()=>cancelRender());
 $('render').addEventListener('click',()=>{
- if(!data||busy||cameraBusy||feedbackInvalid)return;
+ if(!data||busy||cameraBusy||visualBusy||feedbackInvalid)return;
  let dur,opts;try{dur=readDuration();R.renderPlan(data,p,dur);opts=readFeedback();}catch(e){status('renderError',e.message,true);return;}
  invalidate();setBusy(true);$('renderStatus').hidden=false;$('progress').value=0;$('progressText').textContent='Synthesizing four motors…';$('progressPct').textContent='0%';const token=++renderToken;
  try{
-  worker=new Worker('./worker.js?v=0.5.0');
+  worker=new Worker('./worker.js?v=0.6.0');
   worker.onmessage=e=>{
    if(token!==renderToken)return;
    const msg=e.data;
@@ -416,7 +519,7 @@ $('share').addEventListener('click',async()=>{
 $('helpBtn').addEventListener('click',()=>{const open=$('help').hidden;$('help').hidden=!open;$('helpBtn').setAttribute('aria-expanded',String(open));});
 function updateNetwork(){$('onlineState').textContent=navigator.onLine?'Local':'Offline';}
 window.addEventListener('online',updateNetwork);window.addEventListener('offline',updateNetwork);
-updateNetwork();profileOptions();syncSettings();refreshFeedback();showWashStatus();draw();estimate();
+updateNetwork();showCamera();profileOptions();syncSettings();refreshFeedback();showWashStatus();draw();estimate();
 if('serviceWorker'in navigator&&(location.protocol==='https:'||location.hostname==='localhost'||location.hostname==='127.0.0.1')){
  navigator.serviceWorker.register('./sw.js').then(()=>navigator.serviceWorker.ready).then(()=>{$('offlineStatus').textContent='App cached for offline use';}).catch(()=>{$('offlineStatus').textContent='Offline cache unavailable';});
 }else $('offlineStatus').textContent='Host on HTTPS to enable offline use';

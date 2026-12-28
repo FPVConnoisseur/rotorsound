@@ -8,7 +8,7 @@ button,a,input[type=range],summary,label.file-button{touch-action:manipulation}
 button{cursor:pointer}
 button:disabled{opacity:.4;cursor:not-allowed}
 button:focus-visible,a:focus-visible,summary:focus-visible,input:focus-visible,select:focus-visible,label.file-button:focus-within{outline:2px solid var(--accent);outline-offset:3px}
-.topbar{height:78px;display:flex;align-items:center;justify-content:space-between;padding:env(safe-area-inset-top) max(22px,calc((100vw - 1180px)/2));border-bottom:1px solid var(--border);gap:10px;background:#151a19;position:sticky;top:0;z-index:4}
+.topbar{min-height:calc(78px + env(safe-area-inset-top,0px));display:flex;align-items:center;justify-content:space-between;padding:calc(12px + env(safe-area-inset-top,0px)) max(22px,calc((100vw - 1180px)/2)) 12px;border-bottom:1px solid var(--border);gap:10px;background:#151a19;position:sticky;top:0;z-index:4}
 .brand{display:flex;align-items:center;gap:12px;flex-shrink:0}
 .mark{height:41px;width:41px;border:1px solid #466735;border-radius:12px;background:#253b20;position:relative;transform:rotate(-8deg)}
 .mark span{position:absolute;top:50%;left:50%;width:13px;height:7px;margin-top:-3.5px;border-radius:2px 8px 2px 8px;background:var(--accent);transform-origin:0 50%}
@@ -130,7 +130,7 @@ dialog .row{margin-top:14px;justify-content:flex-end}
 dialog p{font-size:13px}
 .sr-only{position:absolute;clip:rect(0,0,0,0);width:1px;height:1px;overflow:hidden}
 @media(max-width:760px){
- .topbar{height:68px;padding:env(safe-area-inset-top) 16px 0;position:static}
+ .topbar{min-height:calc(68px + env(safe-area-inset-top,0px));padding:calc(12px + env(safe-area-inset-top,0px)) 16px 12px;position:static}
  .shell{padding:20px 13px 22px}.intro{align-items:center;margin-bottom:18px}
  .intro p{font-size:12px}.intro h2{font-size:23px}
  .layout{display:flex;flex-direction:column;gap:13px}.maincol,.controls{display:contents}
